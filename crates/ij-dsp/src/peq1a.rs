@@ -163,6 +163,7 @@ impl PEq1A {
         if !self.enabled {
             return;
         }
+        crate::common::scrub(l, r);
         let n = l.len().min(r.len());
         for c in 0..2 {
             let io: &mut [f32] = if c == 0 { &mut l[..n] } else { &mut r[..n] };

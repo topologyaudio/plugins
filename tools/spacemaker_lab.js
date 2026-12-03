@@ -1,5 +1,5 @@
-// node tools/spacemaker_lab.js [out.json] - measurements for the IronJaw Spacemaker test sheet.
-// Renders the bundled plugin (target/bundled/IronJaw Spacemaker.vst3) through the offline VST3 host (IronjawClassics
+// node tools/spacemaker_lab.js [out.json] - measurements for the Topology Spacemaker test sheet.
+// Renders the bundled plugin (target/bundled/Topology Spacemaker.vst3) through the offline VST3 host (IronjawClassics
 // vstrender.exe, with a sidechain key input) and checks it against its own specification, not against another
 // plugin:
 //   transparency  output against input with a silent key, several settings
@@ -20,7 +20,7 @@ const ijc = path.join(root, '..', 'IronjawClassics');
 const wav = require(path.join(ijc, 'tools', 'wav'));
 const host = path.join(ijc, 'build/vstrender_artefacts/Release/vstrender.exe');
 const fwd = (p) => p.split(path.sep).join('/');
-const PLUG = fwd(path.join(root, 'target/bundled/IronJaw Spacemaker.vst3'));
+const PLUG = fwd(path.join(root, 'target/bundled/Topology Spacemaker.vst3'));
 const out = process.argv[2] || path.join(root, 'design', 'lab', 'spacemaker.json');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ijspacemaker-'));
 const SR = 44100, BLOCK = 512;

@@ -323,6 +323,7 @@ mod tests {
             clap: Some("C".into()),
             state: Some("S.json".into()),
             cache: Some("K".into()),
+            ..Default::default()
         };
         let custom = Dirs::resolve(&over);
         assert_eq!(custom.vst3, PathBuf::from("V"));

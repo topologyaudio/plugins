@@ -1,7 +1,9 @@
 #![allow(semicolon_in_expressions_from_non_local_macros)] // upstream vst3-sys vtable macro
-//! IronJaw 2500: VCA bus compressor with Thrust, knee and feed-forward / feedback types.
+//! Topology 2500: VCA bus compressor with Thrust, knee and feed-forward / feedback types.
 use ij_dsp::api2500::{Api2500, Api2500Params};
-use ij_ui::{params as ip, section, EguiState, Knob, Segmented};
+use ij_ui::bench::{probe, ratio_tag, DISPLAY_H};
+use ij_ui::{column, group, params as ip, Analysis, EguiState, Knob, Pane, Segmented};
+use ij_ui::link::Eff;
 use nih_plug::prelude::*;
 use std::sync::Arc;
 
@@ -55,7 +57,8 @@ enum Type {
 
 #[derive(Params)]
 pub struct P {
-    #[persist = "editor"]
+    // a new key: windows saved in the first layout's size are not restored into this one
+    #[persist = "editor-bench"]
     editor: Arc<EguiState>,
     #[id = "thresh"] thresh: FloatParam,
     #[id = "attack"] attack: EnumParam<Attack>,
@@ -72,7 +75,7 @@ pub struct P {
 impl Default for P {
     fn default() -> Self {
         Self {
-            editor: ip::editor(920, 440),
+            editor: ip::editor(1060, 540),
             thresh: ip::db("Threshold", -10.0, -20.0, 10.0),
             attack: EnumParam::new("Attack (ms)", Attack::A1),
             ratio: EnumParam::new("Ratio", Ratio::R4),
@@ -94,60 +97,60 @@ impl P {
         const AT: [f64; 7] = [0.03, 0.1, 0.3, 1.0, 3.0, 10.0, 30.0];
         const RA: [f64; 7] = [1.5, 2.0, 3.0, 4.0, 6.0, 10.0, 1000.0];
         const RL: [f64; 6] = [0.05, 0.1, 0.2, 0.5, 1.0, 2.0];
-        let rel = self.release.value();
+        let rel = self.release.eff();
         Api2500Params {
-            thresh: self.thresh.value() as f64,
-            attack_ms: AT[self.attack.value() as usize],
-            ratio: RA[self.ratio.value() as usize],
-            release_s: if rel == Release::Vari { -(self.vari.value() as f64) } else { RL[rel as usize] },
-            knee: self.knee.value() as i32,
-            thrust: self.thrust.value() as i32,
-            old_fb: self.ty.value() == Type::Old,
-            gain_db: self.gain.value() as f64,
-            mix: self.mix.value() as f64 / 100.0,
+            thresh: self.thresh.eff() as f64,
+            attack_ms: AT[self.attack.eff() as usize],
+            ratio: RA[self.ratio.eff() as usize],
+            release_s: if rel == Release::Vari { -(self.vari.eff() as f64) } else { RL[rel as usize] },
+            knee: self.knee.eff() as i32,
+            thrust: self.thrust.eff() as i32,
+            old_fb: self.ty.eff() == Type::Old,
+            gain_db: self.gain.eff() as f64,
+            mix: self.mix.eff() as f64 / 100.0,
         }
     }
 }
 
+/// The static transfer curve of a copy of the model with these settings (probe thread).
+fn analyze(p: &Api2500Params, sr: f32) -> Analysis {
+    let mut d = Box::<Api2500>::default();
+    d.p = *p;
+    d.prepare(sr as f64);
+    d.set_params(*p);
+    d.reset();
+    Analysis { transfer: probe::transfer(sr, 0.25, |l, r| d.process(l, r)), ..Default::default() }
+}
+
 ij_ui::ij_device_plugin! {
     plugin: Api2500Plugin, params: P, dsp: Api2500, dsp_params: Api2500Params,
-    name: "IronJaw 2500", tag: "VCA Bus Compressor", blurb: "VCA bus compressor with Thrust. Feed-forward and feedback topologies modeled.", clap_id: "com.ironjawaudio.vca2500", description: "VCA bus compressor with Thrust",
+    name: "Topology 2500", tag: "VCA Bus Compressor", blurb: "VCA bus compressor with Thrust. Feed-forward and feedback topologies modeled.", clap_id: "com.ironjawaudio.vca2500", description: "VCA bus compressor with Thrust",
     vst3_id: b"IronjawIJ2500001", clap_features: [ClapFeature::Compressor], vst3_categories: [Vst3SubCategory::Dynamics],
-    body: |ui, s, p| {
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = ij_ui::theme::GAP;
-            section(ui, "Level", |ui| {
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = ij_ui::theme::GAP;
-                        Knob::new(&p.thresh, s).big().show(ui);
-                        Knob::new(&p.gain, s).big().show(ui);
-                    });
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = ij_ui::theme::GAP;
-                        ui.add_space(14.0);
-                        Knob::new(&p.vari, s).label("Vari Release").show(ui);
-                        ui.add_space(14.0);
-                        Knob::new(&p.mix, s).show(ui);
-                    });
-                });
-            });
-            section(ui, "Dynamics", |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 14.0;
-                    Segmented::new(&p.ratio, s).width(300.0).show(ui);
-                    Segmented::new(&p.attack, s).width(300.0).show(ui);
-                    Segmented::new(&p.release, s).width(300.0).show(ui);
-                });
-            });
-            section(ui, "Tone", |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 14.0;
-                    Segmented::new(&p.knee, s).width(170.0).show(ui);
-                    Segmented::new(&p.thrust, s).width(170.0).show(ui);
-                    Segmented::new(&p.ty, s).width(170.0).show(ui);
-                });
+    display_h: DISPLAY_H,
+    display: |p| vec![Pane::Transfer { tag: ratio_tag(&p.ratio) }, Pane::GrHistory, Pane::Levels],
+    strip: |ui, s, p| {
+        group(ui, |ui| {
+            Knob::new(&p.thresh, s).dial().scale(7, 5, 1).show(ui);
+            Knob::new(&p.gain, s).dial().scale(5, 6, 1).show(ui);
+        });
+        group(ui, |ui| {
+            column(ui, 280.0, |ui| {
+                Segmented::new(&p.ratio, s).width(280.0).show(ui);
+                Segmented::new(&p.attack, s).width(280.0).show(ui);
+                Segmented::new(&p.release, s).width(280.0).show(ui);
             });
         });
-    }
+        group(ui, |ui| {
+            column(ui, 150.0, |ui| {
+                Segmented::new(&p.knee, s).width(150.0).show(ui);
+                Segmented::new(&p.thrust, s).width(150.0).show(ui);
+                Segmented::new(&p.ty, s).width(150.0).show(ui);
+            });
+        });
+        group(ui, |ui| {
+            Knob::new(&p.vari, s).label("Vari Release").dial().marks(&[0.05, 0.2, 0.5, 1.0, 3.0]).show(ui);
+            Knob::new(&p.mix, s).dial().show(ui);
+        });
+    },
+    analyze: analyze
 }

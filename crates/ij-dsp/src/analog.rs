@@ -103,7 +103,8 @@ impl Triode {
         let kn = Self::K_N;
         let t = &self.tab;
         let x = (vg - self.vmin) / (self.vmax - self.vmin) * (kn - 1) as f64;
-        if x <= 0.0 {
+        // written so that NaN takes this branch too (it fails every comparison)
+        if !(x > 0.0) {
             return t[0];
         }
         if x <= 1.0 {

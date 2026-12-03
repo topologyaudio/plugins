@@ -1,4 +1,4 @@
-// node tools/spacemaker_sheet.js [lab.json] [out.html] - the IronJaw Spacemaker test sheet as one self-contained page (static
+// node tools/spacemaker_sheet.js [lab.json] [out.html] - the Topology Spacemaker test sheet as one self-contained page (static
 // SVG charts, no script), from the measurements of tools/spacemaker_lab.js. Same treatment as the website's test
 // sheets (design/DESIGN.md): a paper-toned sheet, ruled lines and tables. Spacemaker is an original design, so the sheet
 // measures it against its own specification: the specification in ink, the measurement on top in orange.
@@ -215,7 +215,7 @@ h1, h2, h3, p, dl, dd, figure { margin: 0; }
     <header class="sheet-head">
       <div>
         <p class="sheet-kind">Test sheet</p>
-        <h1 class="sheet-name">IronJaw Spacemaker</h1>
+        <h1 class="sheet-name">Topology Spacemaker</h1>
       </div>
       <dl class="sheet-fields">
         <div><dt>Test cases</dt><dd>${cases}</dd></div>
@@ -282,10 +282,10 @@ const siteDir = path.join(root, '..', 'ironjaw-site', 'src', 'sheets');
 if (fs.existsSync(path.join(siteDir, '..'))) {
   const a = html.indexOf('<article class="sheet">'), b = html.indexOf('</article>', a);
   const inner = html.slice(a + '<article class="sheet">'.length, b)
-    .replace('<h1 class="sheet-name">IronJaw Spacemaker</h1>', '<h3 class="sheet-name">IronJaw Spacemaker</h3>')
+    .replace('<h1 class="sheet-name">Topology Spacemaker</h1>', '<h3 class="sheet-name">Topology Spacemaker</h3>')
     .replace(/<h2 class="sheet-h">/g, '<h4 class="sheet-h">').replace(/<\/h2>/g, '</h4>')
     .replace(/<h3>/g, '<h4>').replace(/<\/h3>/g, '</h4>')
-    .replace('<h4 class="sheet-name">', '<h3 class="sheet-name">').replace('IronJaw Spacemaker</h4>', 'IronJaw Spacemaker</h3>');
+    .replace('<h4 class="sheet-name">', '<h3 class="sheet-name">').replace('Topology Spacemaker</h4>', 'Topology Spacemaker</h3>');
   fs.mkdirSync(siteDir, { recursive: true });
   fs.writeFileSync(path.join(siteDir, 'spacemaker.html'), `<article class="sheet sheet-spec" id="sheet-spacemaker">${inner}</article>\n`);
   fs.writeFileSync(path.join(siteDir, 'spacemaker.json'), JSON.stringify({

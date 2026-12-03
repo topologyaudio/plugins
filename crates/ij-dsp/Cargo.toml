@@ -1,6 +1,6 @@
 [package]
 name = "ij-dsp"
-description = "Ironjaw analog-emulation DSP models (G-Bus, P-EQ 1A, FET-76, Opto-2A, 2500, Tape 800), ported from the C++ IronjawClassics headers"
+description = "Ironjaw DSP shared by the plugins and Cohort: the analog models (G-Bus, P-EQ 1A, FET-76, Opto-2A, 2500, Tape 800) ported from the C++ IronjawClassics headers, the Spacemaker carve engine and the alignment shifter"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

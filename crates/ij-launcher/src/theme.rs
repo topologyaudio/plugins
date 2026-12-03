@@ -1,6 +1,7 @@
-//! IronJaw look for the launcher (design/DESIGN.md): flat matte grey, one orange accent, Inter,
-//! no glows, gradients or shadows. The colour values are copied from `crates/ij-ui/src/theme.rs`
-//! (that crate depends on nih-plug, which the launcher does not need).
+//! Topology Audio / Graphite look for the launcher (topology-brand/brand/tokens.json): near-black
+//! canvas, graphite panels, fine borders, one muted mint accent, 4 and 2 px corners, no glows,
+//! gradients or shadows. The values are copied from `crates/ij-ui/src/theme.rs` (that crate
+//! depends on nih-plug, which the launcher does not need).
 use eframe::egui::{
     self,
     text::{LayoutJob, TextWrapping},
@@ -13,24 +14,26 @@ const fn rgb(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
 
-pub const BG: Color32 = rgb(0x1c1d20);
-pub const BG_DEEP: Color32 = rgb(0x151618);
-pub const PANEL: Color32 = rgb(0x26282c);
+pub const BG: Color32 = rgb(0x141719);
+pub const BG_DEEP: Color32 = rgb(0x101214);
+pub const PANEL: Color32 = rgb(0x1d2124);
 /// a row under the pointer: between panel and raised
-pub const PANEL_HOVER: Color32 = rgb(0x2c2e33);
-pub const RAISED: Color32 = rgb(0x34363b);
-pub const RAISED_HI: Color32 = rgb(0x44474d);
-pub const EDGE: Color32 = rgb(0x3a3c42);
-pub const TEXT: Color32 = rgb(0xece8e2);
-pub const MUTED: Color32 = rgb(0x8e8b86);
-pub const FAINT: Color32 = rgb(0x5d5b58);
-pub const ORANGE: Color32 = rgb(0xff7a1a);
-pub const ORANGE_HI: Color32 = rgb(0xffa45c);
-pub const CLIP: Color32 = rgb(0xff3b30);
+pub const PANEL_HOVER: Color32 = rgb(0x22272b);
+/// buttons sit one step above the panel so they read as pressable on it
+pub const RAISED: Color32 = rgb(0x2a3035);
+pub const RAISED_HI: Color32 = rgb(0x343b40);
+pub const EDGE: Color32 = rgb(0x343b40);
+pub const TEXT: Color32 = rgb(0xe8edef);
+pub const MUTED: Color32 = rgb(0x89969f);
+pub const FAINT: Color32 = rgb(0x66727b);
+/// the brand accent (tokens.json "signal"): the one primary button, lamps, progress
+pub const SIGNAL: Color32 = rgb(0x85c8b3);
+pub const SIGNAL_HI: Color32 = rgb(0xa9dbcb);
+pub const CLIP: Color32 = rgb(0xde7777);
 
 pub const PAD: f32 = 24.0;
-pub const R_PANEL: u8 = 16;
-pub const R_CONTROL: u8 = 10;
+pub const R_PANEL: u8 = 4;
+pub const R_CONTROL: u8 = 2;
 
 /// A flat line of the given width (egui's own constructor is generic over the width type).
 pub fn line(width: f32, color: Color32) -> Stroke {
@@ -46,13 +49,21 @@ pub fn regular(size: f32) -> FontId {
 pub fn medium(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("inter-medium".into()))
 }
+/// Product and window names: Space Grotesk.
+pub fn display(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("space-grotesk".into()))
+}
+/// Versions, counts and other numbers: IBM Plex Mono.
+pub fn mono(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Monospace)
+}
 /// 10.5 px uppercase labels, used with `LABEL_TRACKING`
 pub fn label() -> FontId {
     medium(10.5)
 }
 pub const LABEL_TRACKING: f32 = 0.08;
 
-/// Fonts and base visuals. Inter is the only typeface (shared with the plugin UI kit).
+/// Fonts and base visuals: the three faces of the plugin UI kit (Inter, Space Grotesk, IBM Plex Mono).
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::empty();
     fonts.font_data.insert(
@@ -63,8 +74,11 @@ pub fn install(ctx: &egui::Context) {
         "inter-medium".into(),
         Arc::new(FontData::from_static(include_bytes!("../../ij-ui/assets/Inter-Medium.ttf"))),
     );
+    fonts.font_data.insert("space-grotesk".into(), Arc::new(FontData::from_static(include_bytes!("../../ij-ui/assets/SpaceGrotesk-Bold.ttf"))));
+    fonts.font_data.insert("plex-mono".into(), Arc::new(FontData::from_static(include_bytes!("../../ij-ui/assets/IBMPlexMono-Regular.ttf"))));
     fonts.families.insert(FontFamily::Proportional, vec!["inter".into()]);
-    fonts.families.insert(FontFamily::Monospace, vec!["inter".into()]);
+    fonts.families.insert(FontFamily::Monospace, vec!["plex-mono".into(), "inter".into()]);
+    fonts.families.insert(FontFamily::Name("space-grotesk".into()), vec!["space-grotesk".into(), "inter".into()]);
     fonts.families.insert(FontFamily::Name("inter-medium".into()), vec!["inter-medium".into(), "inter".into()]);
     ctx.set_fonts(fonts);
     ctx.style_mut(|s| {
@@ -73,6 +87,21 @@ pub fn install(ctx: &egui::Context) {
         s.visuals.window_fill = PANEL;
         s.visuals.override_text_color = Some(TEXT);
     });
+}
+
+/// The seven-node topology mark (brand/logo.svg, 90 x 90 view box) drawn into a square, with the
+/// strokes and nodes held at a legible minimum at small sizes, as in the plugin headers.
+pub fn mark(p: &Painter, rect: Rect, col: Color32) {
+    let k = rect.width().min(rect.height()) / 90.0;
+    let at = |x: f32, y: f32| Pos2::new(rect.left() + x * k, rect.top() + y * k);
+    let stroke = line((2.8 * k).max(1.25), col);
+    for path in [&[(10.0, 10.0), (45.0, 10.0), (80.0, 45.0), (45.0, 45.0), (10.0, 80.0)][..], &[(80.0, 10.0), (45.0, 45.0), (80.0, 80.0)][..]] {
+        p.add(Shape::line(path.iter().map(|&(x, y)| at(x, y)).collect(), stroke));
+    }
+    let r = (4.5 * k).max(2.0);
+    for (x, y) in [(10.0, 10.0), (45.0, 10.0), (80.0, 10.0), (45.0, 45.0), (80.0, 45.0), (10.0, 80.0), (80.0, 80.0)] {
+        p.circle_filled(at(x, y), r, col);
+    }
 }
 
 /// One line of text; `tracking` is extra letter spacing as a fraction of the font size.
@@ -136,7 +165,7 @@ pub fn put_baseline(p: &Painter, x: f32, baseline: f32, g: Arc<Galley>, font_siz
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Pill {
-    /// the one orange button
+    /// the one accent button
     Primary,
     /// raised grey
     Secondary,
@@ -159,7 +188,7 @@ pub fn small_pill(ui: &mut Ui, rect: Rect, label: &str, kind: Pill, enabled: boo
     pill_sized(ui, rect, label, kind, enabled, 12.0)
 }
 
-/// A fully round button painted flat. Returns true when clicked.
+/// A flat button with the kit's 2 px corners. Returns true when clicked.
 pub fn pill(ui: &mut Ui, rect: Rect, label: &str, kind: Pill, enabled: bool) -> bool {
     pill_sized(ui, rect, label, kind, enabled, 13.0)
 }
@@ -168,7 +197,7 @@ fn pill_sized(ui: &mut Ui, rect: Rect, label: &str, kind: Pill, enabled: bool, f
     let resp = ui.interact(rect, ui.id().with(("pill", label)), if enabled { Sense::click() } else { Sense::hover() });
     let hot = enabled && resp.hovered();
     let (fill, stroke, fg) = match (kind, enabled) {
-        (Pill::Primary, true) => (if hot { ORANGE_HI } else { ORANGE }, Stroke::NONE, BG_DEEP),
+        (Pill::Primary, true) => (if hot { SIGNAL_HI } else { SIGNAL }, Stroke::NONE, BG_DEEP),
         (Pill::Primary, false) => (RAISED, Stroke::NONE, FAINT),
         (Pill::Secondary, true) => (if hot { RAISED_HI } else { RAISED }, Stroke::NONE, TEXT),
         (Pill::Secondary, false) => (PANEL, Stroke::NONE, FAINT),
@@ -178,8 +207,7 @@ fn pill_sized(ui: &mut Ui, rect: Rect, label: &str, kind: Pill, enabled: bool, f
         (Pill::Ghost, false) => (Color32::TRANSPARENT, line(1.0, EDGE), FAINT),
     };
     let p = ui.painter();
-    let radius = CornerRadius::same((rect.height() * 0.5).round() as u8);
-    p.rect(rect, radius, fill, stroke, StrokeKind::Inside);
+    p.rect(rect, CornerRadius::same(R_CONTROL), fill, stroke, StrokeKind::Inside);
     put_center(p, rect, text(ui, label, medium(font_size), fg, 0.0));
     if hot {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -195,16 +223,16 @@ pub enum Check {
     Partial,
 }
 
-/// A 16 px check box: recessed well, orange outline and tick when on.
+/// A 16 px check box: recessed well, accent outline and tick when on.
 pub fn checkbox(p: &Painter, c: Pos2, state: Check, hot: bool, enabled: bool) {
     let rect = Rect::from_center_size(c, vec2(16.0, 16.0));
-    let accent = if enabled { ORANGE } else { FAINT };
+    let accent = if enabled { SIGNAL } else { FAINT };
     let outline = match state {
         Check::Off if hot => MUTED,
         Check::Off => FAINT,
         _ => accent,
     };
-    p.rect(rect, CornerRadius::same(5), BG_DEEP, line(1.0, outline), StrokeKind::Inside);
+    p.rect(rect, CornerRadius::same(R_CONTROL), BG_DEEP, line(1.0, outline), StrokeKind::Inside);
     let mark = line(1.8, accent);
     match state {
         Check::On => {
@@ -221,8 +249,7 @@ pub fn checkbox(p: &Painter, c: Pos2, state: Check, hot: bool, enabled: bool) {
 /// A small outlined tag ("VST3"); `lit` = present, otherwise just faint text.
 pub fn chip(ui: &Ui, p: &Painter, rect: Rect, label: &str, lit: bool) {
     if lit {
-        let radius = CornerRadius::same((rect.height() * 0.5).round() as u8);
-        p.rect(rect, radius, Color32::TRANSPARENT, line(1.0, EDGE), StrokeKind::Inside);
+        p.rect(rect, CornerRadius::same(R_CONTROL), Color32::TRANSPARENT, line(1.0, EDGE), StrokeKind::Inside);
     }
     let g = text(ui, label, medium(9.5), if lit { MUTED } else { FAINT }, 0.06);
     // the tracking adds space after the last letter too; shift by half of it to centre the word

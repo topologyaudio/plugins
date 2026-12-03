@@ -415,3 +415,33 @@ impl Fet76 {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The same audio after a reset gives the same output, also with the dry path mixed in
+    /// (stress test 2026-12-03: with Mix below 100% the dry delay line kept the old audio).
+    #[test]
+    fn a_reset_forgets_everything_including_the_dry_path() {
+        let mut d = Fet76::default();
+        d.prepare(48_000.0);
+        d.set_params(Fet76Params { input: 0.8, mix: 0.5, ..Default::default() });
+        let mut seed = 1u32;
+        let src: Vec<f32> = (0..4800)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+            })
+            .collect();
+        let run = |d: &mut Fet76| {
+            let (mut l, mut r) = (src.clone(), src.clone());
+            d.process(&mut l, &mut r);
+            l
+        };
+        let first = run(&mut d);
+        d.reset();
+        let second = run(&mut d);
+        assert!(first.iter().zip(&second).all(|(a, b)| a.to_bits() == b.to_bits()), "output differs after reset");
+    }
+}

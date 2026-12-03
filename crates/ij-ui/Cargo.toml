@@ -8,3 +8,13 @@ publish = false
 [dependencies]
 nih_plug = { workspace = true }
 nih_plug_egui = { workspace = true }
+ij-license = { path = "../ij-license" }
+ij-link = { path = "../ij-link" }
+ij-tap = { path = "../ij-tap" }
+serde_json = "1"
+
+[dev-dependencies]
+# the allocation check nih-plug runs on the audio thread, for the link tests
+assert_no_alloc = { git = "https://github.com/robbert-vdh/rust-assert-no-alloc.git", branch = "feature/nested-permit-forbid", features = ["backtrace", "log"] }
+# only for examples/lock_demo.rs (a window without a host); plugins never get this
+eframe = { version = "0.31.1", default-features = false, features = ["glow"] }

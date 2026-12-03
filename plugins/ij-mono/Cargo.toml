@@ -1,0 +1,23 @@
+[package]
+name = "ij-mono"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+nih_plug = { workspace = true }
+ij-ui = { path = "../../crates/ij-ui" }
+ij-dsp = { path = "../../crates/ij-dsp" }
+rustfft = "6"
+
+[features]
+standalone = ["nih_plug/standalone"]
+
+[[bin]]
+name = "ij-mono-standalone"
+path = "src/main.rs"
+required-features = ["standalone"]

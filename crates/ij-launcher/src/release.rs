@@ -3,7 +3,7 @@
 //! It reads one small list published with each GitHub release and, when asked to, downloads a
 //! plugin's zip from that release. Nothing connects unless the user asks (or has switched on
 //! "check when the launcher opens"), and the only thing sent is a plain HTTPS GET with the
-//! User-Agent "IronJaw-Launcher/<version>".
+//! User-Agent "IronJaw-Launcher/<version>" (unchanged by the rename: servers may know it).
 //!
 //! Trust is HTTPS to GitHub plus the SHA-256 in the list:
 //! - the list URL is fixed, and every download URL must start with the release download prefix;
@@ -14,7 +14,7 @@
 //!   the same buffer is what gets unpacked (`Payload::from_plugin_zip`). A cache file is only a
 //!   shortcut for the download: it goes through exactly the same check, so the elevated install
 //!   step never has to trust what the unelevated window wrote there.
-use crate::payload::{safe_rel_path, NAME_PREFIX};
+use crate::payload::{safe_rel_path, split_prefix};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -24,10 +24,17 @@ use std::{
     time::Duration,
 };
 
-pub const LIST_URL: &str = "https://github.com/ironjawaudio/ironjaw/releases/latest/download/manifest.json";
-pub const DOWNLOAD_PREFIX: &str = "https://github.com/ironjawaudio/ironjaw/releases/download/";
+/// The list this launcher reads. Not "manifest.json": that name is what launcher 0.2.1 (IronJaw
+/// Launcher) reads through the old address, which GitHub redirects here, and 0.2.1 refuses a whole
+/// list in which any name lacks the "IronJaw " prefix. Each release therefore carries this list for
+/// 0.4.0 and later, and a "manifest.json" with no plugins that only tells 0.2.1 a newer launcher is out.
+pub const LIST_URL: &str = "https://github.com/topologyaudio/plugins/releases/latest/download/topology-manifest.json";
+pub const DOWNLOAD_PREFIX: &str = "https://github.com/topologyaudio/plugins/releases/download/";
+/// The repository's address before it moved (GitHub redirects it). Lists published before the
+/// move carry download URLs under this prefix, so it stays allowed next to the new one.
+pub const OLD_DOWNLOAD_PREFIX: &str = "https://github.com/ironjawaudio/ironjaw/releases/download/";
 /// Opened in the browser when a newer launcher exists. The launcher never replaces itself.
-pub const RELEASES_PAGE: &str = "https://github.com/ironjawaudio/ironjaw/releases/latest";
+pub const RELEASES_PAGE: &str = "https://github.com/topologyaudio/plugins/releases/latest";
 
 pub const MAX_LIST_BYTES: u64 = 256 * 1024;
 pub const MAX_ZIP_BYTES: u64 = 200 * 1024 * 1024;
@@ -41,12 +48,16 @@ pub const TOO_OLD: &str = "This launcher is too old to read the update list. Get
 #[derive(Clone, Debug, PartialEq)]
 pub struct Endpoint {
     pub list_url: String,
-    pub download_prefix: String,
+    /// every download URL must start with one of these
+    pub download_prefixes: Vec<String>,
 }
 
 impl Endpoint {
     pub fn official() -> Endpoint {
-        Endpoint { list_url: LIST_URL.to_string(), download_prefix: DOWNLOAD_PREFIX.to_string() }
+        Endpoint {
+            list_url: LIST_URL.to_string(),
+            download_prefixes: vec![DOWNLOAD_PREFIX.to_string(), OLD_DOWNLOAD_PREFIX.to_string()],
+        }
     }
 
     /// What this build talks to: always GitHub, except in a `devtools` build with both
@@ -56,14 +67,18 @@ impl Endpoint {
         if let (Ok(list_url), Ok(download_prefix)) =
             (std::env::var("IJ_LAUNCHER_LIST_URL"), std::env::var("IJ_LAUNCHER_DOWNLOAD_PREFIX"))
         {
-            return Endpoint { list_url, download_prefix };
+            return Endpoint { list_url, download_prefixes: vec![download_prefix] };
         }
         Endpoint::official()
     }
 
     /// Plain http is only ever possible for a test endpoint.
     fn https_only(&self) -> bool {
-        self.list_url.starts_with("https://") && self.download_prefix.starts_with("https://")
+        self.list_url.starts_with("https://") && self.download_prefixes.iter().all(|p| p.starts_with("https://"))
+    }
+
+    pub fn prefixes(&self) -> Vec<&str> {
+        self.download_prefixes.iter().map(String::as_str).collect()
     }
 }
 
@@ -100,6 +115,10 @@ pub struct ReleasePlugin {
     pub url: String,
     pub bytes: u64,
     pub sha256: String,
+    /// A premium plugin: anyone may install it, and it shows its own lock screen until the user
+    /// has a licence (see docs/licensing.md). Absent in lists written before 0.3.0.
+    #[serde(default)]
+    pub premium: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -138,13 +157,12 @@ pub fn slug_ok(slug: &str) -> bool {
         && slug.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
-/// "IronJaw <something>": letters, digits, space, dot and hyphen only, at most 48 characters, and
-/// usable as a Windows file name as it stands. This is what keeps every bundle the launcher
-/// writes or deletes inside the "IronJaw ..." names.
+/// "Topology <something>" (or "IronJaw <something>", the names before the rename): letters,
+/// digits, space, dot and hyphen only, at most 48 characters, and usable as a Windows file name as
+/// it stands. This is what keeps every bundle the launcher writes or deletes inside those names.
 pub fn name_ok(name: &str) -> bool {
     name.len() <= 48
-        && name.len() > NAME_PREFIX.len()
-        && name.starts_with(NAME_PREFIX)
+        && split_prefix(name).is_some()
         && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b' ' || c == b'.' || c == b'-')
         && !name.contains("  ")
         && safe_rel_path(name).is_ok_and(|parts| parts.len() == 1)
@@ -158,6 +176,11 @@ pub fn version_ok(version: &str) -> bool {
 
 pub fn sha256_ok(hex: &str) -> bool {
     hex.len() == 64 && hex.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+/// A download URL is one of the fixed prefixes followed by a plain path (see `url_ok`).
+pub fn url_allowed(url: &str, prefixes: &[&str]) -> bool {
+    prefixes.iter().any(|prefix| url_ok(url, prefix))
 }
 
 /// A download URL is the fixed prefix followed by a plain path (no query, no "..", no odd characters).
@@ -177,7 +200,7 @@ fn kind_ok(kind: &str) -> bool {
 
 /// Read and validate the release list. Unknown fields are ignored; a list from a newer schema,
 /// or one with any field that is not exactly as expected, is refused as a whole.
-pub fn parse_list(bytes: &[u8], download_prefix: &str) -> Result<ReleaseList, String> {
+pub fn parse_list(bytes: &[u8], download_prefixes: &[&str]) -> Result<ReleaseList, String> {
     let invalid = |why: &str| format!("The update list is not valid ({why}). Nothing was changed.");
     if bytes.len() as u64 > MAX_LIST_BYTES {
         return Err(invalid("too large"));
@@ -215,7 +238,7 @@ pub fn parse_list(bytes: &[u8], download_prefix: &str) -> Result<ReleaseList, St
         if p.bytes == 0 || p.bytes > MAX_ZIP_BYTES {
             return Err(bad("size"));
         }
-        if !url_ok(&p.url, download_prefix) {
+        if !url_allowed(&p.url, download_prefixes) {
             return Err(bad("download address"));
         }
         if !slugs.insert(p.slug.clone()) || !names.insert(p.name.to_ascii_lowercase()) {
@@ -234,11 +257,19 @@ pub fn parse_list(bytes: &[u8], download_prefix: &str) -> Result<ReleaseList, St
 // ---------- HTTP ----------
 
 fn agent(endpoint: &Endpoint, overall: Duration) -> ureq::Agent {
+    http_agent(endpoint.https_only(), overall, true)
+}
+
+/// The one HTTP client setup of the launcher (also used by account.rs for the licence server):
+/// Windows' own TLS, no proxy from the environment, a plain User-Agent, no automatic redirects.
+/// `status_as_error` false hands 4xx and 5xx answers back to the caller instead of failing.
+pub(crate) fn http_agent(https_only: bool, overall: Duration, status_as_error: bool) -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     // Windows' own TLS and certificate store
     let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
     ureq::Agent::config_builder()
-        .https_only(endpoint.https_only())
+        .https_only(https_only)
+        .http_status_as_error(status_as_error)
         .tls_config(tls)
         // no proxy from the environment: nothing outside the program decides where it connects
         .proxy(None)
@@ -274,7 +305,7 @@ impl From<&str> for GetError {
 }
 
 /// "https://host" of an absolute URL: the scheme and the authority, without path or query.
-fn origin(url: &str) -> Option<&str> {
+pub(crate) fn origin(url: &str) -> Option<&str> {
     let start = url.find("://")? + 3;
     let end = url[start..].find(['/', '?', '#']).map(|i| start + i).unwrap_or(url.len());
     (end > start).then(|| &url[..end])
@@ -375,7 +406,7 @@ pub fn fetch_list(endpoint: &Endpoint) -> Result<ReleaseList, NetError> {
             }
             GetError::Failed(detail) => NetError { message: UNREACHABLE.to_string(), detail },
         })?;
-    parse_list(&bytes, &endpoint.download_prefix).map_err(NetError::plain)
+    parse_list(&bytes, &endpoint.prefixes()).map_err(NetError::plain)
 }
 
 // ---------- downloads and the cache ----------
@@ -454,7 +485,7 @@ impl Net {
     /// size and checksum test, otherwise downloaded (and then cached, if this process may write).
     pub fn zip_for(&mut self, plugin: &ReleasePlugin) -> Result<Vec<u8>, String> {
         // the list was validated against this run's prefix; check again right where it is used
-        if !url_ok(&plugin.url, &self.endpoint.download_prefix) || !sha256_ok(&plugin.sha256) {
+        if !url_allowed(&plugin.url, &self.endpoint.prefixes()) || !sha256_ok(&plugin.sha256) {
             return Err(format!("The download address of {} is not allowed.", plugin.name));
         }
         let cached = self.cache_dir.as_ref().map(|dir| dir.join(cache_name(plugin)));
@@ -587,7 +618,7 @@ pub mod tests {
             self.files.lock().unwrap().insert(path.to_string(), Reply::Redirect(to.to_string()));
         }
         pub fn endpoint(&self) -> Endpoint {
-            Endpoint { list_url: format!("{}/manifest.json", self.base), download_prefix: format!("{}/dl/", self.base) }
+            Endpoint { list_url: format!("{}/manifest.json", self.base), download_prefixes: vec![format!("{}/dl/", self.base)] }
         }
         /// requests so far, as "path [user agent]"
         pub fn hits(&self) -> Vec<String> {
@@ -647,10 +678,11 @@ pub mod tests {
     }
 
     const PREFIX: &str = DOWNLOAD_PREFIX;
+    const PREFIXES: &[&str] = &[DOWNLOAD_PREFIX, OLD_DOWNLOAD_PREFIX];
 
     fn entry(url: &str) -> serde_json::Value {
         serde_json::json!({
-            "slug": "g-bus", "name": "IronJaw G-Bus", "type": "Bus compressor", "version": "0.2.0",
+            "slug": "g-bus", "name": "Topology G-Bus", "type": "Bus compressor", "version": "0.2.0",
             "file": "x.zip", "url": url, "bytes": 4424754,
             "sha256": "7bfad76fe0600a657265e531ab37f2acb1c7fd9da141ca6313fba9321df3c5d4",
         })
@@ -664,43 +696,72 @@ pub mod tests {
 
     #[test]
     fn the_published_list_shape_is_read() {
-        let good = format!("{PREFIX}v0.2.0/ironjaw-g-bus-0.2.0-win64.zip");
-        let list = parse_list(&list_of(serde_json::json!([entry(&good)])), PREFIX).unwrap();
+        let good = format!("{PREFIX}v0.3.0/topology-g-bus-0.3.0-win64.zip");
+        let list = parse_list(&list_of(serde_json::json!([entry(&good)])), PREFIXES).unwrap();
         assert_eq!(list.version, "0.2.0");
         assert_eq!(list.launcher_version.as_deref(), Some("0.2.0"));
         assert_eq!(list.plugins.len(), 1);
         assert_eq!((list.plugins[0].slug.as_str(), list.plugins[0].kind.as_str()), ("g-bus", "Bus compressor"));
         assert_eq!(list.plugin("g-bus").unwrap().bytes, 4424754);
         assert!(list.plugin("nope").is_none());
+
+        // the list published before the rename: old names, download URLs under the old address
+        let mut old = entry(&format!("{OLD_DOWNLOAD_PREFIX}v0.2.0/ironjaw-g-bus-0.2.0-win64.zip"));
+        old["name"] = "IronJaw G-Bus".into();
+        let list = parse_list(&list_of(serde_json::json!([old])), &Endpoint::official().prefixes()).unwrap();
+        assert_eq!((list.plugins[0].name.as_str(), list.plugins[0].version.as_str()), ("IronJaw G-Bus", "0.2.0"));
     }
 
     #[test]
     fn download_urls_outside_the_release_prefix_are_refused() {
-        assert!(url_ok(&format!("{PREFIX}v0.2.0/ironjaw-g-bus-0.2.0-win64.zip"), PREFIX));
+        // the new address and the old one (lists published before the move) are both allowed
+        assert_eq!(PREFIX, "https://github.com/topologyaudio/plugins/releases/download/");
+        assert_eq!(OLD_DOWNLOAD_PREFIX, "https://github.com/ironjawaudio/ironjaw/releases/download/");
+        for prefix in PREFIXES {
+            let good = format!("{prefix}v0.2.0/ironjaw-g-bus-0.2.0-win64.zip");
+            assert!(url_ok(&good, prefix) && url_allowed(&good, PREFIXES), "{good}");
+            assert!(parse_list(&list_of(serde_json::json!([entry(&good)])), PREFIXES).is_ok());
+        }
+        let mut bad_urls: Vec<String> = Vec::new();
+        for repo in ["topologyaudio/plugins", "ironjawaudio/ironjaw"] {
+            for tail in [
+                "/releases/download",
+                "/releases/download/",
+                "/releases/download/../../../evil/x.zip",
+                "/releases/download/v1/x.zip?redirect=https://evil.example",
+                "/releases/download/v1/x.zip#frag",
+                "/releases/download/v1/%2e%2e/x.zip",
+                "/releases/download//evil.example/x.zip",
+                "/releases/download/@evil.example/x.zip",
+                "/releases/latest/download/x.zip",
+            ] {
+                bad_urls.push(format!("https://github.com/{repo}{tail}"));
+            }
+            bad_urls.push(format!("https://github.com.evil.example/{repo}/releases/download/v1/x.zip"));
+            bad_urls.push(format!("http://github.com/{repo}/releases/download/v1/x.zip"));
+        }
         for bad in [
             "https://github.com/someone-else/ironjaw/releases/download/v1/x.zip",
-            "https://github.com/ironjawaudio/ironjaw/releases/download",
-            "https://github.com/ironjawaudio/ironjaw/releases/download/",
-            "https://github.com/ironjawaudio/ironjaw/releases/download/../../../evil/x.zip",
-            "https://github.com/ironjawaudio/ironjaw/releases/download/v1/x.zip?redirect=https://evil.example",
-            "https://github.com/ironjawaudio/ironjaw/releases/download/v1/x.zip#frag",
-            "https://github.com/ironjawaudio/ironjaw/releases/download/v1/%2e%2e/x.zip",
-            "https://github.com/ironjawaudio/ironjaw/releases/download//evil.example/x.zip",
-            "https://github.com/ironjawaudio/ironjaw/releases/download/@evil.example/x.zip",
-            "https://github.com.evil.example/ironjawaudio/ironjaw/releases/download/v1/x.zip",
-            "http://github.com/ironjawaudio/ironjaw/releases/download/v1/x.zip",
+            "https://github.com/someone-else/plugins/releases/download/v1/x.zip",
+            "https://github.com/topologyaudio/ironjaw/releases/download/v1/x.zip",
+            "https://github.com/ironjawaudio/plugins/releases/download/v1/x.zip",
             "https://evil.example/x.zip",
             "http://127.0.0.1:8000/dl/x.zip",
             "file:///C:/Windows/x.zip",
             "",
         ] {
-            assert!(!url_ok(bad, PREFIX), "accepted {bad:?}");
-            let err = parse_list(&list_of(serde_json::json!([entry(bad)])), PREFIX).unwrap_err();
+            bad_urls.push(bad.to_string());
+        }
+        for bad in &bad_urls {
+            assert!(!url_allowed(bad, PREFIXES), "accepted {bad:?}");
+            let err = parse_list(&list_of(serde_json::json!([entry(bad)])), PREFIXES).unwrap_err();
             assert!(err.contains("download address"), "{err}");
         }
-        // a normal build always resolves to GitHub
+        // a normal build always resolves to GitHub: the new list address, both download prefixes
         assert_eq!(Endpoint::official().list_url, LIST_URL);
-        assert_eq!(Endpoint::official().download_prefix, DOWNLOAD_PREFIX);
+        assert_eq!(LIST_URL, "https://github.com/topologyaudio/plugins/releases/latest/download/topology-manifest.json");
+        assert_eq!(RELEASES_PAGE, "https://github.com/topologyaudio/plugins/releases/latest");
+        assert_eq!(Endpoint::official().prefixes(), PREFIXES);
         assert!(Endpoint::official().https_only());
         #[cfg(not(feature = "devtools"))]
         assert_eq!(Endpoint::resolve(), Endpoint::official());
@@ -712,23 +773,33 @@ pub mod tests {
         let with = |field: &str, value: serde_json::Value| {
             let mut e = entry(&good);
             e[field] = value;
-            parse_list(&list_of(serde_json::json!([e])), PREFIX)
+            parse_list(&list_of(serde_json::json!([e])), PREFIXES)
         };
         assert!(with("slug", "g-bus".into()).is_ok());
+        // both the new and the old name of a plugin pass, with the same character rules
+        assert!(with("name", "Topology G-Bus".into()).is_ok() && with("name", "IronJaw G-Bus".into()).is_ok());
+        assert!(name_ok("Topology P-EQ 1A") && name_ok("IronJaw P-EQ 1A") && name_ok("IronJaw Tamer"));
         for (field, value) in [
             ("slug", serde_json::json!("G-Bus")),
             ("slug", serde_json::json!("../x")),
             ("slug", serde_json::json!("")),
             ("slug", serde_json::json!("a".repeat(41))),
             ("name", serde_json::json!("IJ G-Bus")),
+            ("name", serde_json::json!("Topology ")),
             ("name", serde_json::json!("IronJaw ")),
             ("name", serde_json::json!("IronJaw ../x")),
             ("name", serde_json::json!("IronJaw G/Bus")),
-            ("name", serde_json::json!("IronJaw G\\Bus")),
+            ("name", serde_json::json!("Ironjaw G-Bus")),
+            ("name", serde_json::json!("topology G-Bus")),
+            ("name", serde_json::json!("TopologyG-Bus")),
             ("name", serde_json::json!("IronJaw G-Bus.")),
-            ("name", serde_json::json!("IronJaw G-Bus ")),
-            ("name", serde_json::json!("IronJaw C:x")),
-            ("name", serde_json::json!(format!("IronJaw {}", "a".repeat(41)))),
+            ("name", serde_json::json!("Topology ../x")),
+            ("name", serde_json::json!("Topology G/Bus")),
+            ("name", serde_json::json!("Topology G\\Bus")),
+            ("name", serde_json::json!("Topology G-Bus.")),
+            ("name", serde_json::json!("Topology G-Bus ")),
+            ("name", serde_json::json!("Topology C:x")),
+            ("name", serde_json::json!(format!("Topology {}", "a".repeat(41)))),
             ("type", serde_json::json!("x".repeat(41))),
             ("type", serde_json::json!("<b>")),
             ("version", serde_json::json!("0.2.0-beta")),
@@ -745,16 +816,16 @@ pub mod tests {
         }
         // repeated ids or names
         let twice = serde_json::json!([entry(&good), entry(&good)]);
-        assert!(parse_list(&list_of(twice), PREFIX).is_err());
+        assert!(parse_list(&list_of(twice), PREFIXES).is_err());
         // not a list at all
-        assert!(parse_list(b"<html>Not Found</html>", PREFIX).is_err());
-        assert!(parse_list(b"{}", PREFIX).is_err());
+        assert!(parse_list(b"<html>Not Found</html>", PREFIXES).is_err());
+        assert!(parse_list(b"{}", PREFIXES).is_err());
     }
 
     #[test]
     fn a_newer_schema_is_refused_in_plain_words() {
         let list = serde_json::json!({ "schema": 2, "plugins": "something this launcher cannot read" });
-        assert_eq!(parse_list(list.to_string().as_bytes(), PREFIX).unwrap_err(), TOO_OLD);
+        assert_eq!(parse_list(list.to_string().as_bytes(), PREFIXES).unwrap_err(), TOO_OLD);
 
         let server = Server::start();
         server.put("/manifest.json", list.to_string());
@@ -767,7 +838,7 @@ pub mod tests {
         let server = Server::start();
         let mut big = list_of(serde_json::json!([]));
         big.extend(std::iter::repeat_n(b' ', MAX_LIST_BYTES as usize));
-        assert!(parse_list(&big, PREFIX).unwrap_err().contains("too large"));
+        assert!(parse_list(&big, PREFIXES).unwrap_err().contains("too large"));
         let too_large = "The update list is not valid (too large). Nothing was changed.";
 
         // announced by the server: refused before the body is read
@@ -797,10 +868,10 @@ pub mod tests {
         let server = Server::start();
         let tmp = crate::ops::tests::Tmp::new();
         let cache = tmp.0.join("cache");
-        let zip = plugin_zip("IronJaw Alpha", b"alpha 0.3.0");
-        let good: ReleasePlugin = serde_json::from_value(server.publish("alpha", "IronJaw Alpha", "0.3.0", &zip)).unwrap();
+        let zip = plugin_zip("Topology Alpha", b"alpha 0.3.0");
+        let good: ReleasePlugin = serde_json::from_value(server.publish("alpha", "Topology Alpha", "0.3.0", &zip)).unwrap();
         let mut net = Net::new(server.endpoint(), Some(cache.clone()), true);
-        let wrong_size = "The download of IronJaw Alpha is the wrong size and was discarded.";
+        let wrong_size = "The download of Topology Alpha is the wrong size and was discarded.";
 
         // the right bytes followed by megabytes more
         let mut padded = zip.clone();
@@ -865,7 +936,7 @@ pub mod tests {
             assert!(!hop_allowed(&Endpoint::official(), bad), "official endpoint would go to {bad}");
         }
         // a test endpoint may also use its own server, and nothing else
-        let test = Endpoint { list_url: "http://127.0.0.1:4000/manifest.json".into(), download_prefix: "http://127.0.0.1:4000/dl/".into() };
+        let test = Endpoint { list_url: "http://127.0.0.1:4000/manifest.json".into(), download_prefixes: vec!["http://127.0.0.1:4000/dl/".into()] };
         assert!(hop_allowed(&test, "http://127.0.0.1:4000/dl/x.zip"));
         assert!(hop_allowed(&test, "https://github.com/x"));
         assert!(!hop_allowed(&test, "http://127.0.0.1:4001/dl/x.zip"));
@@ -884,8 +955,8 @@ pub mod tests {
     fn redirects_are_followed_one_checked_hop_at_a_time() {
         let server = Server::start();
         let other = Server::start();
-        let zip = plugin_zip("IronJaw Alpha", b"alpha 0.3.0");
-        let entry = server.publish("alpha", "IronJaw Alpha", "0.3.0", &zip);
+        let zip = plugin_zip("Topology Alpha", b"alpha 0.3.0");
+        let entry = server.publish("alpha", "Topology Alpha", "0.3.0", &zip);
         let good: ReleasePlugin = serde_json::from_value(entry.clone()).unwrap();
         server.put("/real/list.json", serde_json::json!({ "schema": 1, "version": "0.3.0", "plugins": [entry] }).to_string());
 
@@ -931,15 +1002,15 @@ pub mod tests {
     #[test]
     fn a_good_list_is_fetched_with_a_plain_user_agent() {
         let server = Server::start();
-        let zip = plugin_zip("IronJaw Alpha", b"alpha 0.3.0");
-        server.publish_list("0.9.0", vec![server.publish("alpha", "IronJaw Alpha", "0.3.0", &zip)]);
+        let zip = plugin_zip("Topology Alpha", b"alpha 0.3.0");
+        server.publish_list("0.9.0", vec![server.publish("alpha", "Topology Alpha", "0.3.0", &zip)]);
         let list = fetch_list(&server.endpoint()).unwrap();
         assert_eq!(list.launcher_version.as_deref(), Some("0.9.0"));
         assert_eq!(list.plugins[0].version, "0.3.0");
         assert_eq!(server.hits(), [format!("/manifest.json [IronJaw-Launcher/{}]", env!("CARGO_PKG_VERSION"))]);
 
         // nothing listening: the calm sentence, with the reason kept for the log
-        let nowhere = Endpoint { list_url: "http://127.0.0.1:9/manifest.json".into(), download_prefix: "http://127.0.0.1:9/dl/".into() };
+        let nowhere = Endpoint { list_url: "http://127.0.0.1:9/manifest.json".into(), download_prefixes: vec!["http://127.0.0.1:9/dl/".into()] };
         let err = fetch_list(&nowhere).unwrap_err();
         assert_eq!(err.message, UNREACHABLE);
         assert!(!err.detail.is_empty());
@@ -953,8 +1024,8 @@ pub mod tests {
         let server = Server::start();
         let tmp = crate::ops::tests::Tmp::new();
         let cache = tmp.0.join("cache");
-        let zip = plugin_zip("IronJaw Alpha", b"alpha 0.3.0");
-        let entry = server.publish("alpha", "IronJaw Alpha", "0.3.0", &zip);
+        let zip = plugin_zip("Topology Alpha", b"alpha 0.3.0");
+        let entry = server.publish("alpha", "Topology Alpha", "0.3.0", &zip);
         let good: ReleasePlugin = serde_json::from_value(entry).unwrap();
         let mut net = Net::new(server.endpoint(), Some(cache.clone()), true);
 
@@ -964,12 +1035,12 @@ pub mod tests {
         tampered[last] ^= 0xff;
         server.put("/dl/alpha-0.3.0.zip", tampered);
         let err = net.zip_for(&good).unwrap_err();
-        assert_eq!(err, "The download of IronJaw Alpha did not match its checksum and was discarded.");
+        assert_eq!(err, "The download of Topology Alpha did not match its checksum and was discarded.");
         assert!(!cache.join(cache_name(&good)).exists());
 
         // shorter and longer than the list says
         server.put("/dl/alpha-0.3.0.zip", zip[..zip.len() - 10].to_vec());
-        assert_eq!(net.zip_for(&good).unwrap_err(), "The download of IronJaw Alpha is the wrong size and was discarded.");
+        assert_eq!(net.zip_for(&good).unwrap_err(), "The download of Topology Alpha is the wrong size and was discarded.");
         let mut longer = zip.clone();
         longer.extend_from_slice(&[0u8; 4096]);
         server.put("/dl/alpha-0.3.0.zip", longer);
@@ -1004,26 +1075,26 @@ pub mod tests {
     #[test]
     fn a_plugin_zip_may_hold_only_its_own_bundles() {
         use crate::payload::{Format, Payload, MAX_ZIP_ENTRIES};
-        let open = |zip: Vec<u8>| Payload::from_plugin_zip(zip, "alpha", "IronJaw Alpha", "Test", "0.3.0");
+        let open = |zip: Vec<u8>| Payload::from_plugin_zip(zip, "alpha", "Topology Alpha", "Test", "0.3.0");
 
-        let good = open(plugin_zip("IronJaw Alpha", b"body")).unwrap();
+        let good = open(plugin_zip("Topology Alpha", b"body")).unwrap();
         let plugin = &good.manifest.plugins[0];
-        assert_eq!((plugin.name.as_str(), plugin.version.as_str(), plugin.bundles.len()), ("IronJaw Alpha", "0.3.0", 2));
-        assert_eq!(plugin.bundle(Format::Vst3).unwrap().files[0].path, "IronJaw Alpha.vst3/Contents/x86_64-win/IronJaw Alpha.vst3");
+        assert_eq!((plugin.name.as_str(), plugin.version.as_str(), plugin.bundles.len()), ("Topology Alpha", "0.3.0", 2));
+        assert_eq!(plugin.bundle(Format::Vst3).unwrap().files[0].path, "Topology Alpha.vst3/Contents/x86_64-win/Topology Alpha.vst3");
         assert!(plugin.bundle(Format::Clap).unwrap().is_single_file());
         // the README is skipped, never unpacked
         assert!(plugin.bundles.iter().all(|b| b.files.iter().all(|f| !f.path.contains("README"))));
 
         for (why, entries) in [
-            ("parent folder", vec![("IronJaw Alpha.vst3/../x.dll", Some(&b"x"[..]))]),
-            ("parent folder", vec![("../IronJaw Alpha.clap", Some(&b"x"[..]))]),
-            ("backslash", vec![("IronJaw Alpha.vst3\\..\\x.dll", Some(&b"x"[..]))]),
+            ("parent folder", vec![("Topology Alpha.vst3/../x.dll", Some(&b"x"[..]))]),
+            ("parent folder", vec![("../Topology Alpha.clap", Some(&b"x"[..]))]),
+            ("backslash", vec![("Topology Alpha.vst3\\..\\x.dll", Some(&b"x"[..]))]),
             ("drive letter", vec![("C:/Windows/x.dll", Some(&b"x"[..]))]),
-            ("Unexpected file", vec![("IronJaw Alpha.clap", Some(&b"x"[..])), ("setup.exe", Some(&b"x"[..]))]),
-            ("Unexpected file", vec![("IronJaw Alpha.clap/inside", Some(&b"x"[..]))]),
-            ("Unexpected file", vec![("IronJaw Alpha.vst3", Some(&b"a file, not a folder"[..]))]),
+            ("Unexpected file", vec![("Topology Alpha.clap", Some(&b"x"[..])), ("setup.exe", Some(&b"x"[..]))]),
+            ("Unexpected file", vec![("Topology Alpha.clap/inside", Some(&b"x"[..]))]),
+            ("Unexpected file", vec![("Topology Alpha.vst3", Some(&b"a file, not a folder"[..]))]),
             ("Unexpected file", vec![("IJ Alpha.vst3/x.vst3", Some(&b"x"[..]))]),
-            ("Unexpected file", vec![("IronJaw Alpha.clap", Some(&b"x"[..])), ("Docs/", None)]),
+            ("Unexpected file", vec![("Topology Alpha.clap", Some(&b"x"[..])), ("Docs/", None)]),
             ("no plugin", vec![("README.txt", Some(&b"x"[..]))]),
         ] {
             let err = open(zip_with(&entries)).err().unwrap_or_else(|| panic!("accepted {entries:?}"));
@@ -1032,7 +1103,7 @@ pub mod tests {
         assert!(open(b"not a zip".to_vec()).is_err());
 
         // more entries than any real plugin has
-        let names: Vec<String> = (0..=MAX_ZIP_ENTRIES).map(|i| format!("IronJaw Alpha.vst3/f{i}")).collect();
+        let names: Vec<String> = (0..=MAX_ZIP_ENTRIES).map(|i| format!("Topology Alpha.vst3/f{i}")).collect();
         let many: Vec<(&str, Option<&[u8]>)> = names.iter().map(|n| (n.as_str(), Some(&b"x"[..]))).collect();
         assert!(open(zip_with(&many)).err().unwrap().contains("too many files"));
     }
@@ -1041,8 +1112,8 @@ pub mod tests {
     fn the_cache_is_cleaned_of_files_not_in_the_list() {
         let tmp = crate::ops::tests::Tmp::new();
         let server = Server::start();
-        let zip = plugin_zip("IronJaw Alpha", b"a");
-        let current: ReleasePlugin = serde_json::from_value(server.publish("alpha", "IronJaw Alpha", "0.3.0", &zip)).unwrap();
+        let zip = plugin_zip("Topology Alpha", b"a");
+        let current: ReleasePlugin = serde_json::from_value(server.publish("alpha", "Topology Alpha", "0.3.0", &zip)).unwrap();
         let list = ReleaseList { version: "0.3.0".into(), launcher_version: None, plugins: vec![current.clone()] };
         let keep = tmp.0.join(cache_name(&current));
         let old = tmp.0.join("ironjaw-cache-alpha-0.2.0-0123456789abcdef.zip");

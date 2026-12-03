@@ -1,4 +1,4 @@
-//! IronJaw Launcher: installs, updates and removes the IronJaw plugins from one self-contained
+//! Topology Launcher: installs, updates and removes the Topology plugins from one self-contained
 //! exe. The plugin bundles are embedded (see build.rs and payload.rs), so it works with no
 //! connection. It contacts github.com only when the user checks for updates (release.rs): to read
 //! the release list and, if asked, to download a plugin that is newer than the embedded one.
@@ -9,8 +9,11 @@
 //! - `cli.rs`      headless flags for tests and automation
 //! - `elevate.rs`  the UAC step: the window is unelevated, only the install step runs as admin
 //! - `settings.rs` the per-user "check when the launcher opens" switch (off by default)
+//! - `account.rs`  signing in with Patreon and renewing the licence for premium plugins; talks
+//!   to topologyaudio.com, and only for a user who signs in (docs/licensing.md)
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod account;
 mod cli;
 mod elevate;
 mod gui;

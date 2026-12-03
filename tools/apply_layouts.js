@@ -3,7 +3,7 @@ const fs = require('fs'), path = require('path');
 const dir = path.join(__dirname, '..', 'plugins');
 const L = {
   gbus: { size: [960, 340], head: `plugin: GBusPlugin, params: P, dsp: GBus, dsp_params: GBusParams,
-    name: "IronJaw G-Bus", tag: "Bus Compressor", blurb: "Console bus compressor. Modeled analog, 4x oversampled detector.", clap_id: "com.ironjawaudio.gbus", description: "Console bus compressor",
+    name: "Topology G-Bus", tag: "Bus Compressor", blurb: "Console bus compressor. Modeled analog, 4x oversampled detector.", clap_id: "com.ironjawaudio.gbus", description: "Console bus compressor",
     vst3_id: b"IronjawIJGBus001", clap_features: [ClapFeature::Compressor], vst3_categories: [Vst3SubCategory::Dynamics],`,
     body: `
             section(ui, "Compressor", |ui| {
@@ -22,7 +22,7 @@ const L = {
                 Knob::new(&p.mix, s).show(ui);
             });` },
   peq1a: { size: [940, 375], head: `plugin: PEq1APlugin, params: P, dsp: PEq1A, dsp_params: PEq1AParams,
-    name: "IronJaw P-EQ 1A", tag: "Program EQ", blurb: "Passive tube program equalizer. Tube make-up stage and output transformer modeled.", clap_id: "com.ironjawaudio.peq1a", description: "Passive tube program equalizer",
+    name: "Topology P-EQ 1A", tag: "Program EQ", blurb: "Passive tube program equalizer. Tube make-up stage and output transformer modeled.", clap_id: "com.ironjawaudio.peq1a", description: "Passive tube program equalizer",
     vst3_id: b"IronjawIJPEq1A01", clap_features: [ClapFeature::Equalizer], vst3_categories: [Vst3SubCategory::Eq],`,
     body: `
             section(ui, "Low Frequency", |ui| {
@@ -56,7 +56,7 @@ const L = {
                 });
             });` },
   fet76: { size: [890, 345], head: `plugin: Fet76Plugin, params: P, dsp: Fet76, dsp_params: Fet76Params,
-    name: "IronJaw FET-76", tag: "FET Limiter", blurb: "FET limiting amplifier. JFET gain cell and class A output stage modeled.", clap_id: "com.ironjawaudio.fet76", description: "FET limiting amplifier",
+    name: "Topology FET-76", tag: "FET Limiter", blurb: "FET limiting amplifier. JFET gain cell and class A output stage modeled.", clap_id: "com.ironjawaudio.fet76", description: "FET limiting amplifier",
     vst3_id: b"IronjawIJFet7601", clap_features: [ClapFeature::Compressor, ClapFeature::Limiter], vst3_categories: [Vst3SubCategory::Dynamics],`,
     body: `
             section(ui, "Gain", |ui| {
@@ -74,7 +74,7 @@ const L = {
                 });
             });` },
   opto2a: { size: [720, 345], head: `plugin: Opto2APlugin, params: P, dsp: Opto2A, dsp_params: Opto2AParams,
-    name: "IronJaw Opto-2A", tag: "Opto Leveler", blurb: "Optical tube leveling amplifier. Opto cell memory and tube output modeled.", clap_id: "com.ironjawaudio.opto2a", description: "Optical tube leveling amplifier",
+    name: "Topology Opto-2A", tag: "Opto Leveler", blurb: "Optical tube leveling amplifier. Opto cell memory and tube output modeled.", clap_id: "com.ironjawaudio.opto2a", description: "Optical tube leveling amplifier",
     vst3_id: b"IronjawIJOpto2A1", clap_features: [ClapFeature::Compressor], vst3_categories: [Vst3SubCategory::Dynamics],`,
     body: `
             section(ui, "Leveling", |ui| {
@@ -91,7 +91,7 @@ const L = {
                 Knob::new(&p.mix, s).show(ui);
             });` },
   api2500: { size: [920, 440], head: `plugin: Api2500Plugin, params: P, dsp: Api2500, dsp_params: Api2500Params,
-    name: "IronJaw 2500", tag: "VCA Bus Compressor", blurb: "VCA bus compressor with Thrust. Feed-forward and feedback topologies modeled.", clap_id: "com.ironjawaudio.vca2500", description: "VCA bus compressor with Thrust",
+    name: "Topology 2500", tag: "VCA Bus Compressor", blurb: "VCA bus compressor with Thrust. Feed-forward and feedback topologies modeled.", clap_id: "com.ironjawaudio.vca2500", description: "VCA bus compressor with Thrust",
     vst3_id: b"IronjawIJ2500001", clap_features: [ClapFeature::Compressor], vst3_categories: [Vst3SubCategory::Dynamics],`,
     body: `
             section(ui, "Level", |ui| {
@@ -127,7 +127,7 @@ const L = {
                 });
             });` },
   tape800: { size: [840, 315], head: `plugin: Tape800Plugin, params: P, dsp: Tape800, dsp_params: Tape800Params,
-    name: "IronJaw Tape 800", tag: "Tape Machine", blurb: "24-track tape machine. Hysteresis, head bump and emphasis EQ modeled.", clap_id: "com.ironjawaudio.tape800", description: "24-track tape machine",
+    name: "Topology Tape 800", tag: "Tape Machine", blurb: "24-track tape machine. Hysteresis, head bump and emphasis EQ modeled.", clap_id: "com.ironjawaudio.tape800", description: "24-track tape machine",
     vst3_id: b"IronjawIJTape801", clap_features: [ClapFeature::Distortion], vst3_categories: [Vst3SubCategory::Distortion],`,
     body: `
             section(ui, "Levels", |ui| {

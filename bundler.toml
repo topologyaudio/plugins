@@ -1,20 +1,35 @@
 [ij-gbus]
-name = "IronJaw G-Bus"
+name = "Topology G-Bus"
 
 [ij-peq1a]
-name = "IronJaw P-EQ 1A"
+name = "Topology P-EQ 1A"
 
 [ij-fet76]
-name = "IronJaw FET-76"
+name = "Topology FET-76"
 
 [ij-opto2a]
-name = "IronJaw Opto-2A"
+name = "Topology Opto-2A"
 
 [ij-api2500]
-name = "IronJaw 2500"
+name = "Topology 2500"
 
 [ij-tape800]
-name = "IronJaw Tape 800"
+name = "Topology Tape 800"
 
 [ij-spacemaker]
-name = "IronJaw Spacemaker"
+name = "Topology Spacemaker"
+
+[ij-limiter]
+name = "Topology Limiter"
+
+[ij-meter]
+name = "Topology Meter"
+
+[ij-align]
+name = "Topology Align"
+
+[ij-unmask]
+name = "Topology Unmask"
+
+[ij-mono]
+name = "Topology Mono"

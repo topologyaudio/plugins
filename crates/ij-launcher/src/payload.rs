@@ -1,8 +1,9 @@
 //! The embedded payload: a zip with the plugin bundles and `manifest.json` (built by build.rs).
 //!
 //! Everything that later becomes a path on disk is validated here, once, when the payload is
-//! opened: bundle names must be `IronJaw <something>.vst3|.clap`, and no path may leave its bundle
-//! (zip-slip: no `..`, no absolute paths, no drive letters).
+//! opened: bundle names must be `Topology <something>.vst3|.clap` (or the `IronJaw ...` names of
+//! launcher 0.3.0 and older), and no path may leave its bundle (zip-slip: no `..`, no absolute
+//! paths, no drive letters).
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
@@ -11,9 +12,63 @@ use std::{
     sync::OnceLock,
 };
 
-/// Every bundle this launcher writes or deletes starts with this. Older builds were named
-/// "IJ <name>" and must never be touched.
-pub const NAME_PREFIX: &str = "IronJaw ";
+/// Every bundle this launcher writes starts with this. Much older builds were named "IJ <name>"
+/// and must never be touched.
+pub const NAME_PREFIX: &str = "Topology ";
+
+/// What the same plugins were called up to launcher 0.3.0 (plugins 0.2.0). Names with this prefix
+/// are still read (installed.json, an older update list, its zips), and an "IronJaw <product>"
+/// bundle of one of the `RENAMED` products is that product's older copy: it is updated to the new
+/// name and removed with it. Any other "IronJaw ..." bundle is somebody else's and is left alone.
+pub const OLD_NAME_PREFIX: &str = "IronJaw ";
+
+/// The products that changed their name from "IronJaw <product>" to "Topology <product>":
+/// (id, product). Only these exact names, under these exact ids, have an old name.
+const RENAMED: &[(&str, &str)] = &[
+    ("g-bus", "G-Bus"),
+    ("p-eq-1a", "P-EQ 1A"),
+    ("fet-76", "FET-76"),
+    ("opto-2a", "Opto-2A"),
+    ("vca-2500", "2500"),
+    ("tape-800", "Tape 800"),
+    ("spacemaker", "Spacemaker"),
+];
+
+/// The two small plugins of the tests stand in for renamed products.
+#[cfg(test)]
+const RENAMED_IN_TESTS: &[(&str, &str)] = &[("alpha", "Alpha"), ("beta", "Beta")];
+
+fn renamed() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    #[cfg(test)]
+    let extra = RENAMED_IN_TESTS;
+    #[cfg(not(test))]
+    let extra: &[(&str, &str)] = &[];
+    RENAMED.iter().chain(extra)
+}
+
+/// The part after "Topology " or "IronJaw ", and which of the two it had.
+pub fn split_prefix(name: &str) -> Option<(&'static str, &str)> {
+    [NAME_PREFIX, OLD_NAME_PREFIX]
+        .into_iter()
+        .find_map(|prefix| name.strip_prefix(prefix).filter(|rest| !rest.is_empty()).map(|rest| (prefix, rest)))
+}
+
+/// The other name of the same product: "Topology G-Bus" <-> "IronJaw G-Bus", only for one of the
+/// renamed products under its own id; none for anything else.
+pub fn other_name(slug: &str, name: &str) -> Option<String> {
+    let (prefix, product) = split_prefix(name)?;
+    if !renamed().any(|(s, p)| *s == slug && *p == product) {
+        return None;
+    }
+    let other = if prefix == NAME_PREFIX { OLD_NAME_PREFIX } else { NAME_PREFIX };
+    Some(format!("{other}{product}"))
+}
+
+/// `a` (the name of the plugin with id `slug`) and `b` name the same plugin: equal apart from
+/// letter case, or one is the other's old name.
+pub fn same_name(slug: &str, a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || other_name(slug, a).is_some_and(|o| o.eq_ignore_ascii_case(b))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -54,7 +109,7 @@ pub struct Manifest {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Plugin {
-    /// "IronJaw G-Bus"
+    /// "Topology G-Bus"
     pub name: String,
     /// "g-bus"
     pub slug: String,
@@ -74,8 +129,8 @@ impl Plugin {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Bundle {
     pub format: Format,
-    /// The one name created in the format folder: "IronJaw G-Bus.vst3" (a folder) or
-    /// "IronJaw G-Bus.clap" (a file).
+    /// The one name created in the format folder: "Topology G-Bus.vst3" (a folder) or
+    /// "Topology G-Bus.clap" (a file).
     pub root: String,
     pub files: Vec<BundleFile>,
 }
@@ -142,7 +197,18 @@ impl Payload {
         if archive.len() > MAX_ZIP_ENTRIES {
             return Err(format!("The download of {name} has too many files to be real."));
         }
-        let roots = [(Format::Vst3, format!("{name}.vst3")), (Format::Clap, format!("{name}.clap"))];
+        // The bundles carry the name from the list or, for a renamed product only, its other name
+        // ("Topology X" / "IronJaw X"): a list and its zips need not agree on which one. Whichever
+        // the zip uses is what gets installed; both in one zip is refused (the second is unexpected).
+        let in_zip = |archive: &zip::ZipArchive<Cursor<&[u8]>>, n: &str| {
+            let (clap, vst3) = (format!("{n}.clap"), format!("{n}.vst3/"));
+            archive.file_names().any(|f| f.is_ok_and(|f| f == clap || f.starts_with(&vst3)))
+        };
+        let bundle_name = match other_name(slug, name) {
+            Some(other) if !in_zip(&archive, name) && in_zip(&archive, &other) => other,
+            _ => name.to_string(),
+        };
+        let roots = [(Format::Vst3, format!("{bundle_name}.vst3")), (Format::Clap, format!("{bundle_name}.clap"))];
         let mut files: [Vec<BundleFile>; 2] = [Vec::new(), Vec::new()];
         let mut entries = HashSet::new();
         let mut unpacked = 0u64;
@@ -188,7 +254,7 @@ impl Payload {
             return Err(format!("The download of {name} has no plugin in it."));
         }
         let plugin = Plugin {
-            name: name.to_string(),
+            name: bundle_name,
             slug: slug.to_string(),
             kind: kind.to_string(),
             version: version.to_string(),
@@ -282,21 +348,21 @@ mod tests {
         ] {
             assert!(is_device_name(name), "{name} not recognised");
             assert!(safe_rel_path(name).is_err(), "accepted {name}");
-            let inside = format!("IronJaw X.vst3/Contents/{name}");
+            let inside = format!("Topology X.vst3/Contents/{name}");
             assert!(safe_rel_path(&inside).unwrap_err().contains("reserved device name"), "accepted {inside}");
             assert!(safe_rel_path(&format!("{name}/x.dll")).is_err(), "accepted {name}/x.dll");
         }
         // ordinary names that only look similar
-        for name in ["CONSOLE", "NULL", "COM", "COM10", "LPT", "LPT10", "AUXILIARY", "icon", "x.nul", "COMA", "IronJaw CON.vst3", "nul_", "CONIN"] {
+        for name in ["CONSOLE", "NULL", "COM", "COM10", "LPT", "LPT10", "AUXILIARY", "icon", "x.nul", "COMA", "Topology CON.vst3", "nul_", "CONIN"] {
             assert!(!is_device_name(name), "{name} refused");
-            assert!(safe_rel_path(&format!("IronJaw X.vst3/Contents/{name}")).is_ok(), "{name} refused");
+            assert!(safe_rel_path(&format!("Topology X.vst3/Contents/{name}")).is_ok(), "{name} refused");
         }
         // and a plugin zip carrying one is refused as a whole
         let zip = crate::release::tests::zip_with(&[
-            ("IronJaw Alpha.clap", Some(&b"x"[..])),
-            ("IronJaw Alpha.vst3/Contents/NUL", Some(&b"x"[..])),
+            ("Topology Alpha.clap", Some(&b"x"[..])),
+            ("Topology Alpha.vst3/Contents/NUL", Some(&b"x"[..])),
         ]);
-        let err = Payload::from_plugin_zip(zip, "alpha", "IronJaw Alpha", "Test", "0.3.0").err().unwrap();
+        let err = Payload::from_plugin_zip(zip, "alpha", "Topology Alpha", "Test", "0.3.0").err().unwrap();
         assert!(err.contains("reserved device name"), "{err}");
     }
 }
@@ -310,8 +376,8 @@ fn validate(manifest: &Manifest, entries: &HashSet<String>) -> Result<(), String
         if !slug_ok || !slugs.insert(p.slug.as_str()) {
             return Err(format!("Bad or repeated plugin id \"{}\" in the payload.", p.slug));
         }
-        if !p.name.starts_with(NAME_PREFIX) || p.name.len() == NAME_PREFIX.len() {
-            return Err(format!("Plugin \"{}\" is not an IronJaw plugin name.", p.name));
+        if split_prefix(&p.name).is_none() {
+            return Err(format!("Plugin \"{}\" is not a Topology plugin name.", p.name));
         }
         let mut formats = HashSet::new();
         for b in &p.bundles {

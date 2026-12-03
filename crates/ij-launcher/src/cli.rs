@@ -8,10 +8,16 @@
 //!   --apply <plan.json>          run a plan written by the window (the elevated step)
 //!   --vst3-dir <dir>  --clap-dir <dir>  --state-file <path>  --cache-dir <dir>  --formats vst3,clap
 //!   --result <path>              where the JSON report goes (the release exe has no console)
+//!   --license-status             what this computer knows about the account and licence (no network)
+//!   --sign-out                   remove the per-user session and licence files
+//!   --license-file <path>  --session-file <path>   point those two files elsewhere (tests)
+//!
+//! A `devtools` build (never released) also has --sign-in and --renew, which run the account
+//! flow against a local test server with a stand-in for the browser.
 //!
 //! Nothing here can change where the release list or the downloads come from.
 use crate::{
-    elevate,
+    account, elevate,
     ops::{self, Dirs, Op, Overrides, Plan, Report, SourceMode},
     payload::{Format, Payload},
     release::{self, Endpoint, Net},
@@ -28,6 +34,12 @@ pub enum Action {
     Check,
     UpdateAll,
     Apply(PathBuf),
+    LicenseStatus,
+    SignOut,
+    #[cfg(feature = "devtools")]
+    SignIn,
+    #[cfg(feature = "devtools")]
+    Renew,
 }
 
 #[derive(Debug, PartialEq)]
@@ -78,14 +90,25 @@ pub fn parse(args: &[String]) -> Mode {
                 | "--clap-dir"
                 | "--state-file"
                 | "--cache-dir"
+                | "--license-file"
+                | "--session-file"
                 | "--formats"
                 | "--source"
                 | "--result"
         );
         action_seen |= matches!(
             flag.as_str(),
-            "--install-all" | "--remove-all" | "--list" | "--check" | "--update-all" | "--install" | "--remove" | "--apply"
-        );
+            "--install-all"
+                | "--remove-all"
+                | "--list"
+                | "--check"
+                | "--update-all"
+                | "--install"
+                | "--remove"
+                | "--apply"
+                | "--license-status"
+                | "--sign-out"
+        ) || (cfg!(feature = "devtools") && matches!(flag.as_str(), "--sign-in" | "--renew"));
         let value = if !takes_value {
             None
         } else if inline.is_some() {
@@ -103,6 +126,14 @@ pub fn parse(args: &[String]) -> Mode {
             ("--list", _) => actions.push(Action::List),
             ("--check", _) => actions.push(Action::Check),
             ("--update-all", _) => actions.push(Action::UpdateAll),
+            ("--license-status", _) => actions.push(Action::LicenseStatus),
+            ("--sign-out", _) => actions.push(Action::SignOut),
+            #[cfg(feature = "devtools")]
+            ("--sign-in", _) => actions.push(Action::SignIn),
+            #[cfg(feature = "devtools")]
+            ("--renew", _) => actions.push(Action::Renew),
+            ("--license-file", Some(v)) => over.license = Some(PathBuf::from(v)),
+            ("--session-file", Some(v)) => over.session = Some(PathBuf::from(v)),
             ("--install", Some(v)) => actions.push(Action::Install(list(&v))),
             ("--remove", Some(v)) => actions.push(Action::Remove(list(&v))),
             ("--apply", Some(v)) => actions.push(Action::Apply(PathBuf::from(v))),
@@ -139,7 +170,8 @@ pub fn parse(args: &[String]) -> Mode {
     }
     if actions.len() > 1 {
         errors.push(
-            "use one of --install-all, --install, --remove, --remove-all, --list, --check, --update-all, --apply".into(),
+            "use one of --install-all, --install, --remove, --remove-all, --list, --check, --update-all, --apply, --license-status, --sign-out"
+                .into(),
         );
     }
     if let Some(Action::Install(slugs) | Action::Remove(slugs)) = actions.first() {
@@ -202,6 +234,9 @@ pub fn run(cmd: Cmd) -> i32 {
     if applying && cmd.result.as_ref().is_some_and(|path| !elevate::result_path_allowed(elevate::is_elevated(), path)) {
         return 3;
     }
+    if let Some(code) = account_command(&cmd) {
+        return code;
+    }
     let payload = match Payload::embedded() {
         Ok(p) => p,
         Err(e) => return emit(&Report::error(Op::List, e), cmd.result.as_ref(), false, applying),
@@ -213,6 +248,68 @@ pub fn run(cmd: Cmd) -> i32 {
     let report = execute(payload, cmd.action, cmd.formats, cmd.source, &dirs, &mut net);
     let lines = report.check.is_some() || report.op == Op::Check;
     emit(&report, cmd.result.as_ref(), lines, applying)
+}
+
+/// What `--license-status` and `--sign-out` answer: one sentence, and the details as data.
+#[derive(Debug, serde::Serialize)]
+pub struct AccountReport {
+    pub ok: bool,
+    pub message: String,
+    pub account: account::Account,
+}
+
+/// `--license-status`: read the two per-user files and say what they mean. Nothing is sent anywhere.
+pub fn license_status(files: &account::Files, keys: &ij_license::KeySet, now: u64) -> AccountReport {
+    let account = account::Account::read(files, keys, now);
+    AccountReport { ok: true, message: account.sentence(), account }
+}
+
+/// The account commands. None of them needs the payload or the plugin folders.
+fn account_command(cmd: &Cmd) -> Option<i32> {
+    let files = account::Files::resolve(&cmd.over);
+    let keys = account::keys();
+    let mut problem: Option<String> = None;
+    match &cmd.action {
+        Action::LicenseStatus => {}
+        Action::SignOut => {
+            problem = account::sign_out(&files, &keys, account::LOCK_WAIT).err().map(|p| p.text());
+        }
+        #[cfg(feature = "devtools")]
+        Action::SignIn => {
+            // test builds only: the "browser" is a stand-in that follows the redirects by itself
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let result = account::sign_in(&account::Server::resolve(), &files, &keys, &account::fake_browser, &cancel, std::time::Duration::from_secs(60));
+            problem = result.err().map(|p| p.text());
+        }
+        #[cfg(feature = "devtools")]
+        Action::Renew => problem = account::renew(&account::Server::resolve(), &files, &keys).err().map(|p| p.text()),
+        _ => return None,
+    }
+    let mut report = license_status(&files, &keys, ij_license::now());
+    if let Some(problem) = problem {
+        report.ok = false;
+        report.message = problem;
+    }
+    let json = serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".into());
+    if let Some(path) = &cmd.result {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, &json);
+    }
+    use std::io::Write;
+    let a = &report.account;
+    let licence = match (a.license, a.until) {
+        ("licensed", Some(until)) => format!("licensed until {} ({} days left)", ij_license::date_text(until), a.days_left.unwrap_or(0)),
+        ("expired", Some(since)) => format!("expired on {}", ij_license::date_text(since)),
+        ("invalid", _) => "a file is there, but this launcher cannot use it".to_string(),
+        ("clock", _) => "issued after the time this computer shows (the clock is behind)".to_string(),
+        _ => "none on this computer".to_string(),
+    };
+    let who = if a.signed_in { format!("signed in{}", if a.name.is_empty() { String::new() } else { format!(" as {}", a.name) }) } else { "not signed in".to_string() };
+    let unlocked = if a.products.is_empty() { "none".to_string() } else { a.products.join(", ") };
+    let _ = writeln!(std::io::stdout(), "licence: {licence}\nunlocked: {unlocked}\naccount: {who}\n{}", report.message);
+    Some(if report.ok { 0 } else { 1 })
 }
 
 /// One command against the given folders and network side (the tests pass a local server).
@@ -289,6 +386,10 @@ pub fn execute(
             let plan = Plan::new(Op::Update, slugs, Format::ALL.to_vec(), dirs).from_source(SourceMode::Release);
             ops::apply_with(payload, &plan, net)
         }
+        // the account commands are answered before this point (account_command)
+        Action::LicenseStatus | Action::SignOut => Report::error(Op::List, "Not a plugin command."),
+        #[cfg(feature = "devtools")]
+        Action::SignIn | Action::Renew => Report::error(Op::List, "Not a plugin command."),
         Action::Apply(path) => {
             let plan = std::fs::read(&path)
                 .map_err(|e| e.to_string())
@@ -318,6 +419,47 @@ mod tests {
     }
 
     #[test]
+    fn the_account_commands_parse_and_answer_without_a_network() {
+        use crate::account::tests::{files, license, test_keys};
+        let Mode::Headless(cmd) = parse(&args(&["--license-status", "--license-file", "l.json", "--session-file=s.json"])) else { panic!() };
+        assert_eq!(cmd.action, Action::LicenseStatus);
+        assert_eq!((cmd.over.license.clone(), cmd.over.session.clone()), (Some("l.json".into()), Some("s.json".into())));
+        assert!(matches!(parse(&args(&["--sign-out"])), Mode::Headless(Cmd { action: Action::SignOut, .. })));
+        assert!(matches!(parse(&args(&["--sign-out", "--license-status"])), Mode::Usage { .. }));
+        // the file overrides alone open the window, like the folder overrides
+        assert!(matches!(parse(&args(&["--license-file", "l.json"])), Mode::Gui(_)));
+        // signing in from the command line exists only in test builds; elsewhere the flag means nothing
+        #[cfg(not(feature = "devtools"))]
+        assert!(matches!(parse(&args(&["--sign-in"])), Mode::Gui(_)));
+
+        let tmp = Tmp::new();
+        let files = files(&tmp);
+        let now = ij_license::now();
+        let status = license_status(&files, &test_keys(), now);
+        assert_eq!((status.ok, status.account.signed_in, status.account.license), (true, false, "missing"));
+        std::fs::create_dir_all(files.license.parent().unwrap()).unwrap();
+        std::fs::write(&files.license, serde_json::json!({ "v": 2, "tokens": [license(now - 86_400, now + 20 * 86_400)] }).to_string()).unwrap();
+        crate::account::tests::put_session(&files, "opaque", "Robin", true);
+        let status = license_status(&files, &test_keys(), now);
+        assert_eq!((status.account.signed_in, status.account.license, status.account.days_left), (true, "licensed", Some(20)));
+        assert!(status.message.starts_with("Signed in as Robin. KeySlice and Pulsar unlocked until "), "{}", status.message);
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["account"]["license"], "licensed");
+        assert_eq!(json["account"]["products"], serde_json::json!(["keyslice", "pulsar"]));
+        assert!(!json.to_string().contains("opaque"), "the session itself is never printed");
+
+        // the real entry point: --sign-out removes both files; status afterwards says so
+        let over = Overrides { license: Some(files.license.clone()), session: Some(files.session.clone()), ..Default::default() };
+        let cmd = |action| Cmd { action, over: over.clone(), formats: vec![], source: SourceMode::Embedded, result: Some(tmp.0.join("out.json")) };
+        assert_eq!(account_command(&cmd(Action::SignOut)), Some(0));
+        assert!(!files.any_exists());
+        assert_eq!(account_command(&cmd(Action::LicenseStatus)), Some(0));
+        let out: serde_json::Value = serde_json::from_slice(&std::fs::read(tmp.0.join("out.json")).unwrap()).unwrap();
+        assert_eq!((out["account"]["signed_in"].as_bool(), out["account"]["license"].as_str()), (Some(false), Some("missing")));
+        assert_eq!(account_command(&cmd(Action::List)), None, "plugin commands are not account commands");
+    }
+
+    #[test]
     fn no_action_opens_the_window() {
         assert_eq!(parse(&[]), Mode::Gui(Overrides::default()));
         // unknown flags, stray words and half-typed options must not stop the window opening
@@ -340,7 +482,10 @@ mod tests {
         assert_eq!(cmd.formats, [Format::Clap]);
         // existing commands stay offline unless asked otherwise
         assert_eq!(cmd.source, SourceMode::Embedded);
-        assert_eq!(cmd.over, Overrides { vst3: Some("v".into()), clap: Some("c".into()), state: Some("s.json".into()), cache: Some("k".into()) });
+        assert_eq!(
+            cmd.over,
+            Overrides { vst3: Some("v".into()), clap: Some("c".into()), state: Some("s.json".into()), cache: Some("k".into()), ..Default::default() }
+        );
         assert_eq!(cmd.result, Some(PathBuf::from("r.json")));
 
         let Mode::Headless(cmd) = parse(&args(&["--remove-all"])) else { panic!() };
@@ -385,7 +530,7 @@ mod tests {
         let back: Plan = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         let report = ops::apply(&p, &back);
         assert!(report.ok);
-        assert!(dirs.vst3.join("IronJaw Beta.vst3").is_dir());
+        assert!(dirs.vst3.join("Topology Beta.vst3").is_dir());
 
         let text = serde_json::to_string(&report).unwrap();
         let parsed: Report = serde_json::from_str(&text).unwrap();
@@ -446,9 +591,9 @@ mod tests {
         let p = payload("0.2.0");
         let server = Server::start();
         server.publish_list("0.2.0", vec![
-            server.publish("alpha", "IronJaw Alpha", "0.3.0", &plugin_zip("IronJaw Alpha", b"alpha 0.3.0")),
-            server.publish("beta", "IronJaw Beta", "0.3.0", &plugin_zip("IronJaw Beta", b"beta 0.3.0")),
-            server.publish("gamma", "IronJaw Gamma", "1.0.0", &plugin_zip("IronJaw Gamma", b"gamma 1.0.0")),
+            server.publish("alpha", "Topology Alpha", "0.3.0", &plugin_zip("Topology Alpha", b"alpha 0.3.0")),
+            server.publish("beta", "Topology Beta", "0.3.0", &plugin_zip("Topology Beta", b"beta 0.3.0")),
+            server.publish("gamma", "Topology Gamma", "1.0.0", &plugin_zip("Topology Gamma", b"gamma 1.0.0")),
         ]);
         let net = || Net::new(server.endpoint(), Some(dirs.cache.clone()), true);
         let run = |action| execute(&p, action, Format::ALL.to_vec(), SourceMode::Embedded, &dirs, &mut net());
@@ -468,15 +613,15 @@ mod tests {
         assert!(!info.launcher_update);
         assert_eq!(info.rows.len(), 3);
         // the check changed nothing on disk, and cleaned the cache of files that are not in the list
-        assert_eq!(std::fs::read(dirs.clap.join("IronJaw Alpha.clap")).unwrap(), b"alpha binary 0.2.0");
+        assert_eq!(std::fs::read(dirs.clap.join("Topology Alpha.clap")).unwrap(), b"alpha binary 0.2.0");
         assert_eq!(std::fs::read_dir(&dirs.cache).unwrap().count(), 0);
 
         // update-all: the installed one, nothing else
         let report = run(Action::UpdateAll);
         assert!(report.ok, "{:?}", report.log);
         assert_eq!(report.installed, ["alpha"]);
-        assert_eq!(std::fs::read(dirs.clap.join("IronJaw Alpha.clap")).unwrap(), b"alpha 0.3.0");
-        assert!(!dirs.clap.join("IronJaw Beta.clap").exists() && !dirs.clap.join("IronJaw Gamma.clap").exists());
+        assert_eq!(std::fs::read(dirs.clap.join("Topology Alpha.clap")).unwrap(), b"alpha 0.3.0");
+        assert!(!dirs.clap.join("Topology Beta.clap").exists() && !dirs.clap.join("Topology Gamma.clap").exists());
         assert_eq!(run(Action::UpdateAll).message, "Everything is already up to date.");
         assert_eq!(run(Action::Check).message, "1 new plugin available.");
 
@@ -484,7 +629,7 @@ mod tests {
         let report = execute(&p, Action::InstallAll, Format::ALL.to_vec(), SourceMode::Auto, &dirs, &mut net());
         assert!(report.ok, "{:?}", report.log);
         assert_eq!(report.installed, ["alpha", "beta", "gamma"]);
-        assert_eq!(std::fs::read(dirs.clap.join("IronJaw Beta.clap")).unwrap(), b"beta 0.3.0");
+        assert_eq!(std::fs::read(dirs.clap.join("Topology Beta.clap")).unwrap(), b"beta 0.3.0");
         assert_eq!(run(Action::Check).message, "Everything is up to date.");
         // remove-all takes the release-only plugin too, with no connection needed
         let report = run(Action::RemoveAll);
@@ -492,7 +637,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dirs.clap).unwrap().count(), 0);
 
         // no connection: a plain failure for --check and --update-all, exit code non-zero (ok = false)
-        let nowhere = Endpoint { list_url: "http://127.0.0.1:9/manifest.json".into(), download_prefix: "http://127.0.0.1:9/dl/".into() };
+        let nowhere = Endpoint { list_url: "http://127.0.0.1:9/manifest.json".into(), download_prefixes: vec!["http://127.0.0.1:9/dl/".into()] };
         let report = execute(&p, Action::Check, Format::ALL.to_vec(), SourceMode::Embedded, &dirs, &mut Net::new(nowhere, None, true));
         assert!(!report.ok);
         assert_eq!(report.message, release::UNREACHABLE);

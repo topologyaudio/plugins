@@ -1,14 +1,18 @@
 //! The window. Everything is painted by hand on a fixed layout (no stock egui widgets) so it
-//! matches the plugin UIs: matte panels with a 1 px edge, pill buttons, orange for state only.
+//! matches the plugin UIs: matte panels with a 1 px edge, 2 px buttons, the mint accent for state only.
 //!
 //! The window never writes to the plugin folders itself: a click builds a `Plan`, a worker thread
 //! applies it in-process when the folders are writable, or through the elevated copy when they
 //! are not. The network is only touched from worker threads, and only after "Check for updates"
 //! (or at start, when the user has switched that on).
+//!
+//! The account area (signing in for premium plugins) only shows when there is a reason to: the
+//! release list names a premium plugin, or this user has signed in before. See account.rs.
 use crate::{
+    account::{self, Account, Files, Server},
     elevate,
     ops::{self, Action, Dirs, Op, Overrides, Plan, Report, Row, SourceMode, Status},
-    payload::{Format, Payload, NAME_PREFIX},
+    payload::{split_prefix, Format, Payload},
     release::{self, Endpoint, Net, NetError, ReleaseList},
     settings::{self, Settings},
     theme::{self, *},
@@ -18,6 +22,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
+        atomic::{AtomicBool, Ordering},
         mpsc::{channel, Receiver},
         Arc,
     },
@@ -31,6 +36,9 @@ const ROW_H: f32 = 44.0;
 /// rows shown without scrolling (the seven plugins the launcher carries)
 const VISIBLE_ROWS: f32 = 7.0;
 const FOOTER_H: f32 = 20.0;
+/// the account strip, when it shows: the window grows by this much plus the gap under it
+const ACCOUNT_H: f32 = 70.0;
+const ACCOUNT_GAP: f32 = 12.0;
 // list columns, measured from the panel's left edge
 const COL_CHECK: f32 = 28.0;
 const COL_NAME: f32 = 54.0;
@@ -49,7 +57,7 @@ pub fn run(over: Overrides) -> i32 {
     let icon = egui::IconData { rgba: include_bytes!("../assets/icon-64.rgba").to_vec(), width: 64, height: 64 };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("IronJaw Launcher")
+            .with_title("Topology Launcher")
             .with_inner_size([WIDTH * scale, HEIGHT * scale])
             .with_min_inner_size([WIDTH * scale, HEIGHT * scale])
             .with_icon(Arc::new(icon)),
@@ -59,9 +67,9 @@ pub fn run(over: Overrides) -> i32 {
     let app = Box::new(move |cc: &eframe::CreationContext<'_>| {
         theme::install(&cc.egui_ctx);
         cc.egui_ctx.set_zoom_factor(scale);
-        Ok(Box::new(App::new(over)) as Box<dyn eframe::App>)
+        Ok(Box::new(App::new(over, scale)) as Box<dyn eframe::App>)
     });
-    match eframe::run_native("IronJaw Launcher", options, app) {
+    match eframe::run_native("Topology Launcher", options, app) {
         Ok(()) => 0,
         Err(_) => 1,
     }
@@ -122,10 +130,39 @@ struct App {
     /// scroll the list so this plugin's row can be seen (the one that is downloading)
     reveal: Option<String>,
     was_focused: bool,
+    /// the account (premium plugins): the two per-user files, the server, what the files say
+    files: Files,
+    server: Server,
+    account: Account,
+    account_job: Option<AccountJob>,
+    /// what the last sign-in or renewal said went wrong
+    account_problem: Option<String>,
+    /// a signed-in launcher whose licence is due: renew on the first frame
+    renew_at_start: bool,
+    scale: f32,
+    /// the window height asked for last (it grows by one strip when the account area shows)
+    asked_height: f32,
+}
+
+/// A sign-in or a renewal running on a worker thread.
+struct AccountJob {
+    rx: Receiver<Result<(), account::Problem>>,
+    cancel: Arc<AtomicBool>,
+    signing_in: bool,
+}
+
+/// One small pill in the account strip, laid out from the right edge inwards.
+fn strip_button(ui: &mut Ui, right: &mut f32, cy: f32, label: &str, kind: Pill) -> bool {
+    // a little tighter than the header pill: up to three of these sit next to the note
+    let (w, h) = (small_pill_width(ui, label) - 8.0, SMALL_PILL_H - 2.0);
+    *right -= w;
+    let rect = Rect::from_min_size(pos2(*right, cy - h * 0.5), vec2(w, h));
+    *right -= 8.0;
+    small_pill(ui, rect, label, kind, true)
 }
 
 fn short(name: &str) -> &str {
-    name.strip_prefix(NAME_PREFIX).unwrap_or(name)
+    split_prefix(name).map_or(name, |(_, product)| product)
 }
 
 fn count(n: usize, one: &str, many: &str) -> String {
@@ -137,9 +174,17 @@ fn count(n: usize, one: &str, many: &str) -> String {
 }
 
 impl App {
-    fn new(over: Overrides) -> App {
+    fn new(over: Overrides, scale: f32) -> App {
         let settings_path = settings::path();
-        let settings = Settings::load(&settings_path);
+        let mut settings = Settings::load(&settings_path);
+        // so the lock screen of a premium plugin can find this launcher (see ij-ui's lock module)
+        if let Ok(exe) = std::env::current_exe() {
+            settings.record_exe(&settings_path, &exe);
+        }
+        let check_at_start = settings.check_on_open;
+        let files = Files::resolve(&over);
+        let now = ij_license::now();
+        let account = Account::read(&files, &account::keys(), now);
         let mut app = App {
             payload: Payload::embedded(),
             dirs: Dirs::resolve(&over),
@@ -153,10 +198,19 @@ impl App {
             progress: HashMap::new(),
             settings,
             settings_path,
-            check_at_start: settings.check_on_open,
+            check_at_start,
             scroll: 0.0,
             reveal: None,
             was_focused: true,
+            // only a user who has signed in gets a request at start, and only when the licence is due
+            renew_at_start: account.needs_renewal(now),
+            files,
+            server: Server::resolve(),
+            account,
+            account_job: None,
+            account_problem: None,
+            scale,
+            asked_height: HEIGHT,
         };
         app.refresh();
         // start with what an install would change ticked
@@ -175,6 +229,127 @@ impl App {
 
     fn busy(&self) -> bool {
         self.job.is_some()
+    }
+
+    // ----- the account (premium plugins) -----
+
+    /// The account strip shows only when there is a reason to: the release list has a premium
+    /// plugin, this user has a licence or session file, or something is in progress.
+    fn account_visible(&self) -> bool {
+        cfg!(feature = "devtools")
+            || self.account_job.is_some()
+            || self.account_problem.is_some()
+            || self.files.any_exists()
+            || self.release.as_ref().is_some_and(|list| list.plugins.iter().any(|p| p.premium))
+    }
+
+    fn reload_account(&mut self) {
+        self.account = Account::read(&self.files, &account::keys(), ij_license::now());
+    }
+
+    /// Sign in (opens the browser and waits for it) or renew, on a worker thread.
+    fn start_account(&mut self, signing_in: bool, ctx: &egui::Context) {
+        if self.account_job.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (server, files, flag, ctx) = (self.server.clone(), self.files.clone(), cancel.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let result = if signing_in {
+                // a test build can stand in for the browser (end-to-end runs against a local server)
+                #[cfg(feature = "devtools")]
+                let fake = std::env::var_os("IJ_LAUNCHER_FAKE_BROWSER").is_some();
+                #[cfg(not(feature = "devtools"))]
+                let fake = false;
+                let real = account::browser_for(&server);
+                let open: &dyn Fn(&str) -> bool = if fake { &dev_browser } else { &real };
+                account::sign_in(&server, &files, &account::keys(), open, &flag, account::SIGN_IN_TIMEOUT)
+            } else {
+                account::renew(&server, &files, &account::keys())
+            };
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+        self.account_problem = None;
+        self.account_job = Some(AccountJob { rx, cancel, signing_in });
+    }
+
+    fn poll_account(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.account_job else { return };
+        match job.rx.try_recv() {
+            Ok(result) => {
+                self.account_job = None;
+                self.reload_account();
+                self.account_problem = match result {
+                    Ok(()) | Err(account::Problem::Cancelled) => None,
+                    Err(problem) => Some(problem.text()),
+                };
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(150)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.account_job = None;
+                self.reload_account();
+            }
+        }
+    }
+
+    fn draw_account(&mut self, ui: &mut Ui, p: &egui::Painter, strip: Rect, ctx: &egui::Context) {
+        p.rect(strip, CornerRadius::same(R_PANEL), PANEL, line(1.0, EDGE), StrokeKind::Inside);
+        let left = strip.left() + 20.0;
+        // line 1: what the account is; line 2: the note about renewing, and the buttons
+        let (cy1, cy2) = (strip.top() + 20.0, strip.top() + 47.0);
+        let x = put(p, left, cy1, text(ui, "ACCOUNT", label(), MUTED, LABEL_TRACKING)) + 12.0;
+        let mut right = strip.right() - 16.0;
+        let cy = cy2;
+        let lamp = pos2(x + 3.0, cy1);
+
+        let sentence: String;
+        match self.account_job.as_ref().map(|job| job.signing_in) {
+            Some(true) => {
+                sentence = "Waiting for the browser… Finish signing in on the Patreon page.".to_string();
+                p.circle_stroke(lamp, 2.5, line(1.5, SIGNAL));
+                if strip_button(ui, &mut right, cy, "Cancel", Pill::Ghost) {
+                    if let Some(job) = &self.account_job {
+                        job.cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+            Some(false) => {
+                sentence = "Renewing the licence…".to_string();
+                p.circle_stroke(lamp, 2.5, line(1.5, SIGNAL));
+            }
+            None => {
+                sentence = self.account_problem.clone().unwrap_or_else(|| self.account.sentence());
+                if self.account_problem.is_some() {
+                    p.circle_filled(lamp, 3.0, CLIP);
+                } else if self.account.license == "licensed" {
+                    p.circle_filled(lamp, 3.0, SIGNAL);
+                } else {
+                    p.circle_stroke(lamp, 2.5, line(1.0, FAINT));
+                }
+                if self.account.signed_in {
+                    if strip_button(ui, &mut right, cy, "Sign out", Pill::Ghost) {
+                        // local only: the two per-user files are removed, nothing is sent
+                        // local and quick; if another launcher is busy with the files, say so rather than wait
+                        self.account_problem = account::sign_out(&self.files, &account::keys(), std::time::Duration::from_secs(2)).err().map(|p| p.text());
+                        self.reload_account();
+                    }
+                    let has_premium = self.account.entitled || self.account.license == "licensed";
+                    if strip_button(ui, &mut right, cy, if has_premium { "Renew now" } else { "Check again" }, Pill::Secondary) {
+                        self.start_account(false, ctx);
+                    }
+                    if !has_premium && strip_button(ui, &mut right, cy, "Open Patreon", Pill::Secondary) {
+                        // the server sends the browser on to the membership page
+                        ctx.open_url(egui::OpenUrl::new_tab(self.server.join_url()));
+                    }
+                } else if strip_button(ui, &mut right, cy, "Sign in with Patreon", Pill::Secondary) {
+                    self.start_account(true, ctx);
+                }
+            }
+        }
+        put(p, x + 14.0, cy1, text_fit(ui, &sentence, medium(12.5), TEXT, strip.right() - 20.0 - (x + 14.0)));
+        put(p, left, cy2, text_fit(ui, account::RENEW_NOTE, regular(11.0), FAINT, right - left));
     }
 
     /// What the result area says before anything has been done.
@@ -418,9 +593,12 @@ impl App {
         let mut check_now = false;
 
         // ----- header, laid out like the plugin headers: wordmark over the name, a tag, version right -----
-        put_baseline(&p, area.left(), y + 10.5, text(ui, "IRONJAW", medium(10.5), ORANGE, 0.30), 10.5);
+        // the mark, then TOPOLOGY AUDIO over the name; both neutral (the accent is kept for states)
+        mark(&p, Rect::from_min_size(pos2(area.left(), y + 6.0), vec2(28.0, 28.0)), TEXT);
+        let name_x = area.left() + 40.0;
+        put_baseline(&p, name_x, y + 10.5, text(ui, "TOPOLOGY AUDIO", medium(9.5), MUTED, 0.26), 9.5);
         let baseline = y + 36.0;
-        let x = put_baseline(&p, area.left(), baseline, text(ui, "Launcher", medium(20.0), TEXT, 0.0), 20.0);
+        let x = put_baseline(&p, name_x, baseline, text(ui, "Launcher", display(20.0), TEXT, 0.0), 20.0);
         let carried = self.rows.iter().filter(|r| r.plugin.embedded).count();
         if carried > 0 {
             let tag = count(carried, "PLUGIN", "PLUGINS");
@@ -434,7 +612,7 @@ impl App {
             put_baseline(&p, area.right() - g.size().x, y + 10.5, g, 10.5);
         }
         // right to left: version, "Check for updates", and the quiet note about a newer launcher
-        let v = text(ui, env!("CARGO_PKG_VERSION"), medium(12.0), MUTED, 0.0);
+        let v = text(ui, env!("CARGO_PKG_VERSION"), mono(12.0), MUTED, 0.0);
         let vx = area.right() - v.size().x;
         put_baseline(&p, vx, baseline, v, 12.0);
         let l = text(ui, "VERSION", label(), FAINT, LABEL_TRACKING);
@@ -464,6 +642,13 @@ impl App {
         }
         y += HEADER_H + 14.0;
 
+        // ----- account (only when there is a reason to show it) -----
+        if self.account_visible() {
+            let strip = Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), ACCOUNT_H));
+            self.draw_account(ui, &p, strip, ctx);
+            y = strip.bottom() + ACCOUNT_GAP;
+        }
+
         // ----- plugin list -----
         let panel = Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), LIST_HEAD_H + ROW_H * VISIBLE_ROWS));
         p.rect(panel, CornerRadius::same(R_PANEL), PANEL, line(1.0, EDGE), StrokeKind::Inside);
@@ -489,7 +674,7 @@ impl App {
         if pill(ui, rect, "Remove selected", Pill::Ghost, can_act && !chosen.is_empty()) {
             todo = Some((Op::Remove, chosen.clone()));
         }
-        // one orange button: "Update all" when there is something to update, otherwise "Install all"
+        // one accent button: "Update all" when there is something to update, otherwise "Install all"
         let w = pill_width(ui, "Install all");
         let mut left = area.right() - w;
         let kind = if updates.is_empty() { Pill::Primary } else { Pill::Secondary };
@@ -628,10 +813,22 @@ impl App {
             let status = &row_data.plugin;
             let on = self.selected.contains(&slug);
             checkbox(p, pos2(left + COL_CHECK, cy), if on { Check::On } else { Check::Off }, hot, !busy);
-            let name = text_fit(ui, &status.name, medium(14.0), TEXT, COL_TYPE - COL_NAME - 12.0);
-            put(p, left + COL_NAME, cy, name);
-            let kind = text_fit(ui, &status.kind, regular(12.5), MUTED, COL_STATUS - COL_TYPE - 12.0);
-            put(p, left + COL_TYPE, cy, kind);
+            // A premium plugin gets a small tag (it installs like any other): after the name when
+            // there is room for both, otherwise after the type.
+            let (tag_w, tag_gap) = (54.0, 8.0);
+            let name_room = COL_TYPE - COL_NAME - 12.0;
+            let name_w = text(ui, &status.name, medium(14.0), TEXT, 0.0).size().x;
+            let tag_by_name = row_data.premium && name_w + tag_gap + tag_w <= name_room + 8.0;
+            let tag_by_type = row_data.premium && !tag_by_name;
+            let name = text_fit(ui, &status.name, medium(14.0), TEXT, name_room);
+            let name_right = put(p, left + COL_NAME, cy, name);
+            let type_room = COL_STATUS - COL_TYPE - 12.0 - if tag_by_type { tag_w + tag_gap } else { 0.0 };
+            let kind = text_fit(ui, &status.kind, regular(12.5), MUTED, type_room);
+            let kind_right = put(p, left + COL_TYPE, cy, kind);
+            if row_data.premium {
+                let x = if tag_by_name { name_right } else { kind_right } + tag_gap;
+                chip(ui, p, Rect::from_min_size(pos2(x, cy - 9.0), vec2(tag_w, 18.0)), "PREMIUM", true);
+            }
 
             // status: a small lamp and the words
             let lamp = pos2(left + COL_STATUS + 3.0, cy);
@@ -643,14 +840,14 @@ impl App {
                 // a download in flight: words, percent and a flat bar where the format tags sit
                 let done = total > 0 && got >= total;
                 let fraction = if total > 0 { (got as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 };
-                p.circle_stroke(lamp, 2.5, line(1.5, ORANGE));
+                p.circle_stroke(lamp, 2.5, line(1.5, SIGNAL));
                 let words = if done { "Downloaded" } else { "Downloading" };
                 let x = put(p, sx, cy, text(ui, words, medium(13.0), TEXT, 0.0));
                 put(p, x + 7.0, cy, text(ui, &format!("{:.0}%", fraction * 100.0), regular(13.0), MUTED, 0.0));
                 let trough = Rect::from_min_max(pos2(chips_left, cy - 2.0), pos2(chips_right, cy + 2.0));
                 p.rect_filled(trough, CornerRadius::same(2), BG_DEEP);
                 let fill = Rect::from_min_max(trough.min, pos2(trough.left() + trough.width() * fraction, trough.bottom()));
-                p.rect_filled(fill, CornerRadius::same(2), ORANGE);
+                p.rect_filled(fill, CornerRadius::same(2), SIGNAL);
                 continue;
             }
             match row_data.action {
@@ -659,19 +856,19 @@ impl App {
                     put(p, sx, cy, text(ui, "Not installed", regular(13.0), MUTED, 0.0));
                 }
                 Action::New => {
-                    p.circle_stroke(lamp, 2.5, line(1.5, ORANGE));
-                    let x = put(p, sx, cy, text(ui, "New", medium(13.0), ORANGE, 0.0));
+                    p.circle_stroke(lamp, 2.5, line(1.5, SIGNAL));
+                    let x = put(p, sx, cy, text(ui, "New", medium(13.0), SIGNAL, 0.0));
                     put(p, x + 7.0, cy, text(ui, &format!("{target}, not installed"), regular(12.0), MUTED, 0.0));
                 }
                 Action::Current => {
-                    p.circle_filled(lamp, 3.0, ORANGE);
+                    p.circle_filled(lamp, 3.0, SIGNAL);
                     let x = put(p, sx, cy, text(ui, "Installed", medium(13.0), TEXT, 0.0));
                     let version = status.installed_version.as_deref().unwrap_or("version unknown");
                     put(p, x + 7.0, cy, text(ui, version, regular(13.0), MUTED, 0.0));
                 }
                 Action::Update => {
-                    p.circle_stroke(lamp, 2.5, line(1.5, ORANGE));
-                    let x = put(p, sx, cy, text(ui, "Update available", medium(13.0), ORANGE, 0.0));
+                    p.circle_stroke(lamp, 2.5, line(1.5, SIGNAL));
+                    let x = put(p, sx, cy, text(ui, "Update available", medium(13.0), SIGNAL, 0.0));
                     // no version on record for what is on disk: "unknown", and offered the update
                     let from = status.installed_version.as_deref().unwrap_or("unknown");
                     put(p, x + 7.0, cy, text(ui, &format!("{from} → {target}"), regular(12.0), MUTED, 0.0));
@@ -724,10 +921,10 @@ impl App {
             }
             let on = self.formats[i];
             if on {
-                p.rect_filled(seg, CornerRadius::same(R_CONTROL - 3), if hot { RAISED_HI } else { RAISED });
+                p.rect_filled(seg, CornerRadius::same(R_CONTROL), if hot { RAISED_HI } else { RAISED });
             }
             let colour = match (on, hot) {
-                (true, _) => ORANGE,
+                (true, _) => SIGNAL,
                 (false, true) => TEXT,
                 (false, false) => MUTED,
             };
@@ -755,9 +952,9 @@ impl App {
         let line_cy = inner.top() + 9.0;
         let lamp = pos2(inner.left() + 3.0, line_cy);
         match self.outcome.tone {
-            Tone::Good => clip.circle_filled(lamp, 3.0, ORANGE),
+            Tone::Good => clip.circle_filled(lamp, 3.0, SIGNAL),
             Tone::Bad => clip.circle_filled(lamp, 3.0, CLIP),
-            Tone::Notice => clip.circle_stroke(lamp, 2.5, line(1.5, ORANGE)),
+            Tone::Notice => clip.circle_stroke(lamp, 2.5, line(1.5, SIGNAL)),
             Tone::Neutral => clip.circle_stroke(lamp, 2.5, line(1.0, FAINT)),
         };
         let tx = inner.left() + 16.0;
@@ -788,7 +985,21 @@ impl eframe::App for App {
             self.check_at_start = false;
             self.start_check(ctx);
         }
+        if self.renew_at_start {
+            // only for a user who is signed in, and only when the licence is due (account.rs)
+            self.renew_at_start = false;
+            self.start_account(false, ctx);
+        }
         self.poll(ctx);
+        self.poll_account(ctx);
+        // the window is one strip taller while the account area shows
+        let want = HEIGHT + if self.account_visible() { ACCOUNT_H + ACCOUNT_GAP } else { 0.0 };
+        if (want - self.asked_height).abs() > 0.5 {
+            self.asked_height = want;
+            let size = vec2(WIDTH * self.scale, want * self.scale);
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(size));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        }
         // coming back to the window: the folders may have changed behind our back
         let focused = ctx.input(|i| i.focused);
         if focused && !self.was_focused && !self.busy() {
@@ -797,4 +1008,16 @@ impl eframe::App for App {
         self.was_focused = focused;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(BG)).show(ctx, |ui| self.draw(ui, ctx));
     }
+}
+
+/// A stand-in for the browser, for end-to-end runs of a `devtools` build against a local test
+/// server (`IJ_LAUNCHER_FAKE_BROWSER`). A normal build has no such thing.
+#[cfg(feature = "devtools")]
+fn dev_browser(url: &str) -> bool {
+    account::fake_browser(url)
+}
+
+#[cfg(not(feature = "devtools"))]
+fn dev_browser(_url: &str) -> bool {
+    false
 }

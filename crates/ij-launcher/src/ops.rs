@@ -2,9 +2,13 @@
 //! folders it is given, so the tests and the headless CLI can run it against temp folders.
 //!
 //! Safety rules (see the tests at the bottom):
-//! - only "IronJaw <name>.vst3" / ".clap" bundles are ever created, replaced or deleted (plus this
+//! - only "Topology <name>.vst3" / ".clap" bundles are ever created, replaced or deleted (plus this
 //!   launcher's own "<bundle>.ijtmp" / ".ijold"): the names come from the payload inside the exe
 //!   or from the validated release list, never from a path on disk;
+//! - the one exception is the old name of a renamed product ("IronJaw G-Bus" for "Topology
+//!   G-Bus", see `payload::other_name`): that exact bundle counts as the product's older copy, is
+//!   removed once the new-named one is in place, and is removed by Remove. No other "IronJaw ..."
+//!   bundle is ever touched;
 //! - a path recorded in installed.json is deleted only if its file name is that plugin's bundle
 //!   name, so a damaged or edited marker cannot point the launcher at anything else;
 //! - a bundle that is open in a host is detected before anything is changed;
@@ -14,7 +18,7 @@
 //!   formats, which folders";
 //! - an installed version is never replaced by an older one.
 use crate::{
-    payload::{Bundle, Format, Payload, Plugin},
+    payload::{other_name, same_name, Bundle, Format, Payload, Plugin, NAME_PREFIX},
     release::{self, Net, ReleaseList, ReleasePlugin},
 };
 use serde::{Deserialize, Serialize};
@@ -43,6 +47,9 @@ pub struct Overrides {
     pub clap: Option<PathBuf>,
     pub state: Option<PathBuf>,
     pub cache: Option<PathBuf>,
+    /// the per-user licence and session files (account.rs); never part of a plan
+    pub license: Option<PathBuf>,
+    pub session: Option<PathBuf>,
 }
 
 impl Dirs {
@@ -425,9 +432,14 @@ impl Known {
             embedded_version: Some(plugin.version.clone()),
         }
     }
-    /// "IronJaw G-Bus.vst3": the one name this plugin has in a format folder
-    fn root(&self, format: Format) -> String {
-        format!("{}.{}", self.name, format.ext())
+    /// The plugin's own name and, for a renamed product, its other name ("IronJaw G-Bus"). Both
+    /// are this plugin's copies, whichever of the two is on disk.
+    fn names(&self) -> Vec<String> {
+        std::iter::once(self.name.clone()).chain(other_name(&self.slug, &self.name)).collect()
+    }
+    /// "Topology G-Bus.vst3" (and "IronJaw G-Bus.vst3"): the names this plugin has in a format folder
+    fn roots(&self, format: Format) -> Vec<String> {
+        self.names().iter().map(|name| format!("{name}.{}", format.ext())).collect()
     }
 }
 
@@ -437,7 +449,7 @@ impl Known {
 fn known_plugins(payload: &Payload, state: &State) -> Vec<Known> {
     let mut out: Vec<Known> = payload.manifest.plugins.iter().map(Known::of).collect();
     for (slug, rec) in &state.plugins {
-        let clash = out.iter().any(|k| k.slug == *slug || k.name.eq_ignore_ascii_case(&rec.name));
+        let clash = out.iter().any(|k| k.slug == *slug || same_name(&k.slug, &k.name, &rec.name));
         if !clash && release::slug_ok(slug) && release::name_ok(&rec.name) {
             out.push(Known { slug: slug.clone(), name: rec.name.clone(), kind: rec.kind.clone(), embedded_version: None });
         }
@@ -446,11 +458,11 @@ fn known_plugins(payload: &Payload, state: &State) -> Vec<Known> {
 }
 
 /// A recorded path is honoured only when it is exactly this plugin's own bundle, "<name>.vst3" or
-/// "<name>.clap", directly inside this run's folder for that format. Nothing is ever read from,
+/// "<name>.clap" (under its name or its old name), directly inside this run's folder for that format. Nothing is ever read from,
 /// looked at or deleted at any other path that installed.json names: the record is a file on
 /// disk, and whoever can edit it must not be able to point the launcher anywhere.
 fn honoured(known: &Known, dirs: &Dirs, item: &Item) -> bool {
-    same_path(Path::new(&item.path), &dirs.dir(item.format).join(known.root(item.format)))
+    known.roots(item.format).iter().any(|root| same_path(Path::new(&item.path), &dirs.dir(item.format).join(root)))
 }
 
 /// What is on disk for one plugin, in this run's folders: (format, path, recorded version).
@@ -458,12 +470,15 @@ fn found_on_disk(known: &Known, dirs: &Dirs, state: &State) -> Vec<(Format, Path
     let recorded = state.plugins.get(&known.slug);
     let mut found = Vec::new();
     for format in Format::ALL {
-        let path = dirs.dir(format).join(known.root(format));
-        if exists(&path) {
-            let version = recorded
-                .and_then(|rec| rec.items.iter().find(|item| item.format == format && honoured(known, dirs, item)))
-                .map(|item| item.version.clone());
-            found.push((format, path, version));
+        // the plugin's own name first, then its old name (both can be there after a failed removal)
+        for root in known.roots(format) {
+            let path = dirs.dir(format).join(root);
+            if exists(&path) {
+                let version = recorded
+                    .and_then(|rec| rec.items.iter().find(|item| item.format == format && same_path(Path::new(&item.path), &path)))
+                    .map(|item| item.version.clone());
+                found.push((format, path, version));
+            }
         }
     }
     found
@@ -541,6 +556,9 @@ pub struct Row {
     pub target_version: Option<String>,
     /// that version would be downloaded rather than taken from inside the launcher
     pub download: bool,
+    /// the release marks it as a premium plugin (it installs like any other and locks itself)
+    #[serde(default)]
+    pub premium: bool,
 }
 
 /// The release entry for a slug, unless it disagrees with this launcher about which plugin
@@ -551,7 +569,8 @@ fn release_entry<'a>(payload: &Payload, list: &'a ReleaseList, slug: &str) -> Op
 
 fn consistent(payload: &Payload, r: &ReleasePlugin) -> Result<(), String> {
     for p in &payload.manifest.plugins {
-        if (p.slug == r.slug) != p.name.eq_ignore_ascii_case(&r.name) {
+        // a list from before the rename names the same plugin by its old name
+        if (p.slug == r.slug) != same_name(&p.slug, &p.name, &r.name) {
             return Err(format!("The update list does not match this launcher for \"{}\". Nothing was changed for it.", r.slug));
         }
     }
@@ -580,7 +599,8 @@ pub fn rows(payload: &Payload, dirs: &Dirs, list: Option<&ReleaseList>) -> Vec<R
             Some(target) if on_disk.would_update_to(target) => Action::Update,
             _ => Action::Current,
         };
-        out.push(Row { plugin, release_version, action, target_version, download });
+        let premium = list.and_then(|l| release_entry(payload, l, &plugin.slug)).is_some_and(|r| r.premium);
+        out.push(Row { plugin, release_version, action, target_version, download, premium });
     }
     for r in list.map(|l| l.plugins.as_slice()).unwrap_or_default() {
         if out.iter().any(|row| row.plugin.slug == r.slug) || consistent(payload, r).is_err() {
@@ -603,6 +623,7 @@ pub fn rows(payload: &Payload, dirs: &Dirs, list: Option<&ReleaseList>) -> Vec<R
             action: Action::New,
             target_version: Some(r.version.clone()),
             download: true,
+            premium: r.premium,
         });
     }
     out
@@ -954,7 +975,10 @@ impl Work {
             }
             let Some(bundle) = plugin.bundle(*format) else { continue };
             match install_bundle(source, bundle, self.dirs.dir(*format)) {
-                Ok(path) => done.push((*format, path)),
+                Ok(path) => {
+                    done.push((*format, path));
+                    self.remove_old_copy(plugin, *format);
+                }
                 Err(e) => {
                     failure = Some(e);
                     break;
@@ -990,6 +1014,43 @@ impl Work {
                 let verb = if self.update { "Updated" } else { "Installed" };
                 self.log.push(format!("{verb} {} {} ({})", plugin.name, plugin.version, format_names(&written)));
                 self.installed.push(plugin.slug.clone());
+            }
+        }
+    }
+
+    /// After "Topology X" is fully in place in a format folder: delete "IronJaw X" (the same
+    /// product under its old name) from that same folder, if it is there. Only that exact name and
+    /// only for a renamed product. (The other way round too: should a release still ship a renamed
+    /// product under its old name, the new-named copy goes, so there is never more than one copy.)
+    /// A failure here does not fail the install; it is said in the report, and the old copy stays
+    /// listed (with its recorded version) so the next update tries again.
+    fn remove_old_copy(&mut self, plugin: &Plugin, format: Format) {
+        let Some(old_name) = other_name(&plugin.slug, &plugin.name) else { return };
+        let what = if plugin.name.starts_with(NAME_PREFIX) { "old copy" } else { "copy under the new name" };
+        let dir = self.dirs.dir(format).to_path_buf();
+        let old = dir.join(format!("{old_name}.{}", format.ext()));
+        if !exists(&old) {
+            return;
+        }
+        match check_not_in_use(&old, &dir).and_then(|()| remove_any(&old, &dir)) {
+            Ok(()) => {
+                self.log.push(format!("Removed the {what} {}", old.display()));
+                if let Some(rec) = self.state.plugins.get_mut(&plugin.slug) {
+                    rec.items.retain(|item| !same_path(Path::new(&item.path), &old));
+                }
+                self.dirty = true;
+            }
+            Err(e) => {
+                let why = match e {
+                    Fail::Locked => "it is in use; close your DAW".to_string(),
+                    Fail::Denied(_) => "no permission".to_string(),
+                    Fail::Other(e) => e,
+                };
+                self.note(format!(
+                    "{} is installed, but the {what} {} could not be removed ({why}). Update again, or delete it by hand.",
+                    plugin.name,
+                    old.display()
+                ));
             }
         }
     }
@@ -1168,7 +1229,9 @@ pub fn apply_with(payload: &Payload, plan: &Plan, net: &mut Net) -> Report {
             }
             Ok(Chosen::Release(r)) => {
                 // decide first, so nothing is downloaded for a plugin that will be left alone
-                let Some(formats) = work.formats_for(&r.slug, &r.name, &r.version) else { continue };
+                // said with this launcher's name for it (a list from before the rename has the old one)
+                let shown = payload.plugin(&r.slug).map_or(r.name.as_str(), |p| p.name.as_str());
+                let Some(formats) = work.formats_for(&r.slug, shown, &r.version) else { continue };
                 let unpacked = net
                     .zip_for(&r)
                     .and_then(|zip| Payload::from_plugin_zip(zip, &r.slug, &r.name, &r.kind, &r.version));
@@ -1177,7 +1240,7 @@ pub fn apply_with(payload: &Payload, plan: &Plan, net: &mut Net) -> Report {
                         let plugin = source.manifest.plugins[0].clone();
                         work.install(&source, &plugin, &formats);
                     }
-                    Err(e) => work.fail(&r.slug, &r.name, e, false),
+                    Err(e) => work.fail(&r.slug, shown, e, false),
                 }
             }
             Err(e) => {
@@ -1310,13 +1373,13 @@ pub mod tests {
         })
     }
 
-    /// Two small plugins, "IronJaw Alpha" (alpha) and "IronJaw Beta" (beta).
+    /// Two small plugins, "Topology Alpha" (alpha) and "Topology Beta" (beta).
     pub fn payload(version: &str) -> Payload {
         let a = format!("alpha binary {version}");
         let b = format!("beta binary {version}, a little longer");
         let manifest = serde_json::json!({ "schema": 1, "version": version, "plugins": [
-            plugin_json("IronJaw Alpha", "alpha", version, a.as_bytes()),
-            plugin_json("IronJaw Beta", "beta", version, b.as_bytes()),
+            plugin_json("Topology Alpha", "alpha", version, a.as_bytes()),
+            plugin_json("Topology Beta", "beta", version, b.as_bytes()),
         ]});
         let zip = zip_of(&[("bin/alpha", a.as_bytes()), ("bin/beta", b.as_bytes()), ("bin/info", b"info")], &manifest);
         Payload::from_bytes(Cow::Owned(zip)).unwrap()
@@ -1334,7 +1397,7 @@ pub mod tests {
     fn offline(dirs: &Dirs) -> Net {
         let nowhere = release::Endpoint {
             list_url: "http://127.0.0.1:9/manifest.json".into(),
-            download_prefix: "http://127.0.0.1:9/dl/".into(),
+            download_prefixes: vec!["http://127.0.0.1:9/dl/".into()],
         };
         Net::new(nowhere, Some(dirs.cache.clone()), true)
     }
@@ -1353,10 +1416,10 @@ pub mod tests {
         assert_eq!(report.message, "Installed 2 plugins. Rescan plugins in your host.");
         assert_eq!(report.installed, ["alpha", "beta"]);
 
-        let vst3 = dirs.vst3.join("IronJaw Alpha.vst3/Contents/x86_64-win/IronJaw Alpha.vst3");
+        let vst3 = dirs.vst3.join("Topology Alpha.vst3/Contents/x86_64-win/Topology Alpha.vst3");
         assert_eq!(fs::read(&vst3).unwrap(), b"alpha binary 0.2.0");
-        assert_eq!(fs::read(dirs.vst3.join("IronJaw Alpha.vst3/Contents/Resources/info.txt")).unwrap(), b"info");
-        assert_eq!(fs::read(dirs.clap.join("IronJaw Beta.clap")).unwrap(), b"beta binary 0.2.0, a little longer");
+        assert_eq!(fs::read(dirs.vst3.join("Topology Alpha.vst3/Contents/Resources/info.txt")).unwrap(), b"info");
+        assert_eq!(fs::read(dirs.clap.join("Topology Beta.clap")).unwrap(), b"beta binary 0.2.0, a little longer");
         // no temp names left behind
         for dir in [&dirs.vst3, &dirs.clap] {
             for entry in fs::read_dir(dir).unwrap() {
@@ -1370,8 +1433,8 @@ pub mod tests {
         assert_eq!(alpha.version, "0.2.0");
         assert_eq!(alpha.kind, "Test");
         assert_eq!(alpha.items.len(), 2);
-        assert_eq!(PathBuf::from(&alpha.items[0].path), dirs.vst3.join("IronJaw Alpha.vst3"));
-        assert_eq!(PathBuf::from(&alpha.items[1].path), dirs.clap.join("IronJaw Alpha.clap"));
+        assert_eq!(PathBuf::from(&alpha.items[0].path), dirs.vst3.join("Topology Alpha.vst3"));
+        assert_eq!(PathBuf::from(&alpha.items[1].path), dirs.clap.join("Topology Alpha.clap"));
         // an embedded install never creates the download cache
         assert!(!dirs.cache.exists());
     }
@@ -1418,7 +1481,7 @@ pub mod tests {
         apply(&new, &all(Op::Install, &dirs));
         let st = status(&new, &dirs);
         assert!(st.iter().all(|s| s.status == Status::Installed && s.status_text == "Installed 0.2.0"));
-        assert_eq!(fs::read(dirs.clap.join("IronJaw Alpha.clap")).unwrap(), b"alpha binary 0.2.0");
+        assert_eq!(fs::read(dirs.clap.join("Topology Alpha.clap")).unwrap(), b"alpha binary 0.2.0");
     }
 
     #[test]
@@ -1458,7 +1521,7 @@ pub mod tests {
         let tmp = Tmp::new();
         let dirs = tmp.dirs();
         let p = payload("0.2.0");
-        let clap = dirs.clap.join("IronJaw Alpha.clap");
+        let clap = dirs.clap.join("Topology Alpha.clap");
 
         // 1. on disk with no record: offered as an update, and the update goes ahead (that format only)
         fs::create_dir_all(&dirs.clap).unwrap();
@@ -1492,7 +1555,7 @@ pub mod tests {
         // the same against a release: unknown installed is an update there too
         scramble("banana");
         let server = Server::start();
-        server.publish_list("0.2.1", vec![server.publish("alpha", "IronJaw Alpha", "0.3.0", &plugin_zip("IronJaw Alpha", b"alpha 0.3.0"))]);
+        server.publish_list("0.2.1", vec![server.publish("alpha", "Topology Alpha", "0.3.0", &plugin_zip("Topology Alpha", b"alpha 0.3.0"))]);
         let mut net = online(&server, &dirs);
         let list = net.list().unwrap().clone();
         assert_eq!(rows(&p, &dirs, Some(&list))[0].action, Action::Update);
@@ -1567,10 +1630,10 @@ pub mod tests {
         apply(&p, &all(Op::Install, &dirs));
 
         // bundles with exactly alpha's names, but not directly in this run's folder for that format
-        let elsewhere = tmp.0.join("elsewhere").join("IronJaw Alpha.vst3");
-        let nested = dirs.vst3.join("sub").join("IronJaw Alpha.vst3");
-        let wrong_folder = dirs.clap.join("IronJaw Alpha.vst3");
-        let elsewhere_clap = tmp.0.join("elsewhere").join("IronJaw Alpha.clap");
+        let elsewhere = tmp.0.join("elsewhere").join("Topology Alpha.vst3");
+        let nested = dirs.vst3.join("sub").join("Topology Alpha.vst3");
+        let wrong_folder = dirs.clap.join("Topology Alpha.vst3");
+        let elsewhere_clap = tmp.0.join("elsewhere").join("Topology Alpha.clap");
         for d in [&elsewhere, &nested, &wrong_folder] {
             fs::create_dir_all(d.join("Contents")).unwrap();
             fs::write(d.join("Contents").join("keep.bin"), b"keep").unwrap();
@@ -1592,7 +1655,7 @@ pub mod tests {
         let report = apply(&p, &plan_all);
         assert!(report.ok, "{:?}", report.log);
         assert_eq!(report.removed, ["alpha"]);
-        assert!(!dirs.vst3.join("IronJaw Alpha.vst3").exists() && !dirs.clap.join("IronJaw Alpha.clap").exists());
+        assert!(!dirs.vst3.join("Topology Alpha.vst3").exists() && !dirs.clap.join("Topology Alpha.clap").exists());
         for kept in [&elsewhere, &nested, &wrong_folder] {
             assert_eq!(fs::read(kept.join("Contents").join("keep.bin")).unwrap(), b"keep", "{}", kept.display());
         }
@@ -1618,13 +1681,13 @@ pub mod tests {
         let p = payload("0.2.0");
         apply(&p, &all(Op::Install, &dirs));
 
-        // things that are not ours: the older "IJ" builds, another vendor, an IronJaw plugin this
+        // things that are not ours: the older "IJ" builds, another vendor, an Topology plugin this
         // launcher does not know, loose files
         let keep_dirs = [
             dirs.vst3.join("IJ Alpha.vst3/Contents/x86_64-win"),
             dirs.vst3.join("Other Vendor.vst3"),
-            dirs.vst3.join("IronJaw Gamma.vst3"),
-            dirs.vst3.join("IronJaw Alpha.vst3.backup"),
+            dirs.vst3.join("Topology Gamma.vst3"),
+            dirs.vst3.join("Topology Alpha.vst3.backup"),
         ];
         for d in &keep_dirs {
             fs::create_dir_all(d).unwrap();
@@ -1635,7 +1698,7 @@ pub mod tests {
             dirs.clap.join("IJ Alpha.clap"),
             dirs.clap.join("IJ Beta.clap"),
             dirs.clap.join("dummy.txt"),
-            dirs.clap.join("IronJaw Alpha.clap.bak"),
+            dirs.clap.join("Topology Alpha.clap.bak"),
         ];
         for f in &keep_files {
             fs::write(f, b"keep me").unwrap();
@@ -1647,10 +1710,10 @@ pub mod tests {
         assert!(report.ok, "{:?}", report.log);
         assert_eq!(report.removed, ["alpha", "beta"]);
 
-        assert!(!dirs.vst3.join("IronJaw Alpha.vst3").exists());
-        assert!(!dirs.vst3.join("IronJaw Beta.vst3").exists());
-        assert!(!dirs.clap.join("IronJaw Alpha.clap").exists());
-        assert!(!dirs.clap.join("IronJaw Beta.clap").exists());
+        assert!(!dirs.vst3.join("Topology Alpha.vst3").exists());
+        assert!(!dirs.vst3.join("Topology Beta.vst3").exists());
+        assert!(!dirs.clap.join("Topology Alpha.clap").exists());
+        assert!(!dirs.clap.join("Topology Beta.clap").exists());
         for d in &keep_dirs {
             assert!(d.is_dir(), "deleted {}", d.display());
         }
@@ -1667,8 +1730,8 @@ pub mod tests {
         apply(&p, &all(Op::Install, &dirs));
         let victim = tmp.0.join("victim.txt");
         let victim_dir = tmp.0.join("IJ Alpha.vst3");
-        // a bundle with a valid IronJaw name, but outside this run's folders
-        let elsewhere = tmp.0.join("elsewhere").join("IronJaw Ghost.vst3");
+        // a bundle with a valid Topology name, but outside this run's folders
+        let elsewhere = tmp.0.join("elsewhere").join("Topology Ghost.vst3");
         fs::write(&victim, b"x").unwrap();
         fs::create_dir_all(&victim_dir).unwrap();
         fs::create_dir_all(&elsewhere).unwrap();
@@ -1677,16 +1740,16 @@ pub mod tests {
         let item = |format, path: &Path| Item { format, path: path.to_string_lossy().into_owned(), version: "0.2.0".into() };
         let mut state = State::load(&dirs.state);
         let rec = state.plugins.get_mut("alpha").unwrap();
-        for path in [&victim, &victim_dir, &dirs.clap.join("IronJaw Beta.clap")] {
+        for path in [&victim, &victim_dir, &dirs.clap.join("Topology Beta.clap")] {
             rec.items.push(item(Format::Vst3, path));
         }
         // made-up plugins this launcher does not carry: a good name pointing elsewhere, and names
-        // that are not IronJaw names at all
+        // that are not Topology names at all
         let fake = |name: &str, items: Vec<Item>| Installed { name: name.into(), kind: "x".into(), version: "1".into(), items };
-        state.plugins.insert("ghost".into(), fake("IronJaw Ghost", vec![item(Format::Vst3, &elsewhere), item(Format::Clap, &victim)]));
+        state.plugins.insert("ghost".into(), fake("Topology Ghost", vec![item(Format::Vst3, &elsewhere), item(Format::Clap, &victim)]));
         state.plugins.insert("other".into(), fake("Other Vendor", vec![item(Format::Vst3, &dirs.vst3.join("Other Vendor.vst3"))]));
-        state.plugins.insert("up".into(), fake("IronJaw ../victim", vec![item(Format::Clap, &victim)]));
-        state.plugins.insert("BAD SLUG".into(), fake("IronJaw Ghost", vec![item(Format::Vst3, &elsewhere)]));
+        state.plugins.insert("up".into(), fake("Topology ../victim", vec![item(Format::Clap, &victim)]));
+        state.plugins.insert("BAD SLUG".into(), fake("Topology Ghost", vec![item(Format::Vst3, &elsewhere)]));
         state.save(&dirs.state).unwrap();
 
         let report = apply(&p, &plan(Op::Remove, &["alpha", "ghost", "other", "up", "BAD SLUG"], &Format::ALL, &dirs));
@@ -1696,8 +1759,8 @@ pub mod tests {
         let ignored = |path: &Path| report.notes.iter().any(|n| n.starts_with("Ignored a recorded path") && n.ends_with(path.to_string_lossy().as_ref()));
         assert!(ignored(&victim) && ignored(&victim_dir) && ignored(&elsewhere), "{:?}", report.notes);
         // beta's bundle was listed under alpha with the wrong name for alpha: untouched
-        assert!(dirs.clap.join("IronJaw Beta.clap").exists());
-        assert!(!dirs.vst3.join("IronJaw Alpha.vst3").exists());
+        assert!(dirs.clap.join("Topology Beta.clap").exists());
+        assert!(!dirs.vst3.join("Topology Alpha.vst3").exists());
         // and none of the made-up records shows up as a plugin
         assert_eq!(status(&p, &dirs).len(), 2);
     }
@@ -1708,17 +1771,17 @@ pub mod tests {
         let dirs = tmp.dirs();
         let p = payload("0.2.0");
         apply(&p, &all(Op::Install, &dirs));
-        let bin = dirs.vst3.join("IronJaw Alpha.vst3/Contents/x86_64-win/IronJaw Alpha.vst3");
-        let stray = dirs.vst3.join("IronJaw Alpha.vst3/Contents/stale.bin");
+        let bin = dirs.vst3.join("Topology Alpha.vst3/Contents/x86_64-win/Topology Alpha.vst3");
+        let stray = dirs.vst3.join("Topology Alpha.vst3/Contents/stale.bin");
         fs::write(&bin, b"corrupted").unwrap();
         fs::write(&stray, b"old").unwrap();
-        fs::write(dirs.clap.join("IronJaw Alpha.clap"), b"corrupted").unwrap();
+        fs::write(dirs.clap.join("Topology Alpha.clap"), b"corrupted").unwrap();
 
         assert!(apply(&p, &plan(Op::Install, &["alpha"], &Format::ALL, &dirs)).ok);
         assert_eq!(fs::read(&bin).unwrap(), b"alpha binary 0.2.0");
-        assert_eq!(fs::read(dirs.clap.join("IronJaw Alpha.clap")).unwrap(), b"alpha binary 0.2.0");
+        assert_eq!(fs::read(dirs.clap.join("Topology Alpha.clap")).unwrap(), b"alpha binary 0.2.0");
         assert!(!stray.exists());
-        assert!(!dirs.vst3.join("IronJaw Alpha.vst3.ijold").exists());
+        assert!(!dirs.vst3.join("Topology Alpha.vst3.ijold").exists());
         assert_eq!(State::load(&dirs.state).plugins["alpha"].items.len(), 2);
     }
 
@@ -1728,14 +1791,14 @@ pub mod tests {
         let dirs = tmp.dirs();
         let p = payload("0.2.0");
         apply(&p, &plan(Op::Install, &["alpha"], &[Format::Clap], &dirs));
-        assert!(dirs.clap.join("IronJaw Alpha.clap").exists());
+        assert!(dirs.clap.join("Topology Alpha.clap").exists());
         assert!(!dirs.vst3.exists());
         assert_eq!(status(&p, &dirs)[0].formats, [Format::Clap]);
 
         apply(&p, &plan(Op::Install, &["alpha"], &Format::ALL, &dirs));
         apply(&p, &plan(Op::Remove, &["alpha"], &[Format::Clap], &dirs));
-        assert!(!dirs.clap.join("IronJaw Alpha.clap").exists());
-        assert!(dirs.vst3.join("IronJaw Alpha.vst3").exists());
+        assert!(!dirs.clap.join("Topology Alpha.clap").exists());
+        assert!(dirs.vst3.join("Topology Alpha.vst3").exists());
         let st = status(&p, &dirs);
         assert_eq!((st[0].status, st[0].formats.as_slice()), (Status::Installed, &[Format::Vst3][..]));
         assert_eq!(State::load(&dirs.state).plugins["alpha"].items.len(), 1);
@@ -1747,14 +1810,14 @@ pub mod tests {
         let dirs = tmp.dirs();
         let p = payload("0.2.0");
         fs::create_dir_all(&dirs.clap).unwrap();
-        fs::write(dirs.clap.join("IronJaw Alpha.clap"), b"copied by hand").unwrap();
+        fs::write(dirs.clap.join("Topology Alpha.clap"), b"copied by hand").unwrap();
         // its version is unknown, so it is offered the launcher's copy as an update
         let st = status(&p, &dirs);
         assert_eq!(st[0].status, Status::UpdateAvailable);
         assert_eq!(st[0].status_text, "Update available");
         assert_eq!(st[0].installed_version, None);
         assert_eq!(apply(&p, &all(Op::Remove, &dirs)).removed, ["alpha"]);
-        assert!(!dirs.clap.join("IronJaw Alpha.clap").exists());
+        assert!(!dirs.clap.join("Topology Alpha.clap").exists());
     }
 
     #[test]
@@ -1774,8 +1837,8 @@ pub mod tests {
         let tmp = Tmp::new();
         let dirs = tmp.dirs();
         apply(&payload("0.1.0"), &all(Op::Install, &dirs));
-        let clap = dirs.clap.join("IronJaw Alpha.clap");
-        let vst3 = dirs.vst3.join("IronJaw Beta.vst3/Contents/x86_64-win/IronJaw Beta.vst3");
+        let clap = dirs.clap.join("Topology Alpha.clap");
+        let vst3 = dirs.vst3.join("Topology Beta.vst3/Contents/x86_64-win/Topology Beta.vst3");
         // what a host does: holds the binaries open without sharing write access
         let held = [
             fs::OpenOptions::new().read(true).share_mode(1).open(&clap).unwrap(),
@@ -1788,16 +1851,16 @@ pub mod tests {
         assert!(report.installed.is_empty());
         assert_eq!(report.failed.len(), 2);
         assert!(report.failed.iter().all(|f| f.locked));
-        assert_eq!(report.failed[0].error, "IronJaw Alpha is in use. Close your DAW and try again.");
+        assert_eq!(report.failed[0].error, "Topology Alpha is in use. Close your DAW and try again.");
         assert_eq!(report.message, "2 plugins are in use. Close your DAW and try again.");
         assert_eq!(fs::read(&clap).unwrap(), b"alpha binary 0.1.0");
         assert_eq!(fs::read(&vst3).unwrap(), b"beta binary 0.1.0, a little longer");
-        assert!(!dirs.clap.join("IronJaw Alpha.clap.ijtmp").exists());
-        assert!(!dirs.vst3.join("IronJaw Beta.vst3.ijtmp").exists());
+        assert!(!dirs.clap.join("Topology Alpha.clap.ijtmp").exists());
+        assert!(!dirs.vst3.join("Topology Beta.vst3.ijtmp").exists());
 
         let report = apply(&new, &plan(Op::Remove, &["beta"], &Format::ALL, &dirs));
         assert!(!report.ok && report.failed[0].locked);
-        assert!(vst3.exists() && dirs.clap.join("IronJaw Beta.clap").exists());
+        assert!(vst3.exists() && dirs.clap.join("Topology Beta.clap").exists());
 
         drop(held);
         let report = apply(&new, &all(Op::Install, &dirs));
@@ -1810,11 +1873,11 @@ pub mod tests {
         for bad in ["../evil.txt", "a/../../evil.txt", "/abs.txt", "\\abs.txt", "C:/x.txt", "c:x.txt", "a\\..\\b", "a//b", "a/./b", "a /b", "a./b", ""] {
             assert!(crate::payload::safe_rel_path(bad).is_err(), "accepted {bad:?}");
         }
-        assert!(crate::payload::safe_rel_path("IronJaw G-Bus.vst3/Contents/x86_64-win/IronJaw G-Bus.vst3").is_ok());
+        assert!(crate::payload::safe_rel_path("Topology G-Bus.vst3/Contents/x86_64-win/Topology G-Bus.vst3").is_ok());
 
         let tmp = Tmp::new();
         let body = b"evil";
-        let good = serde_json::json!({ "schema": 1, "version": "0.2.0", "plugins": [plugin_json("IronJaw Alpha", "alpha", "0.2.0", body)] });
+        let good = serde_json::json!({ "schema": 1, "version": "0.2.0", "plugins": [plugin_json("Topology Alpha", "alpha", "0.2.0", body)] });
 
         // 1. a zip entry that points outside
         let zip = zip_of(&[("bin/alpha", body), ("bin/info", b"info"), ("../evil.txt", body)], &good);
@@ -1823,15 +1886,15 @@ pub mod tests {
 
         // 2. manifest paths that would land outside the bundle
         let outside = tmp.0.join("evil.txt").to_string_lossy().replace('\\', "/");
-        for path in ["IronJaw Alpha.vst3/../../evil.txt", "../evil.txt", "evil.txt", "IronJaw Alpha.vst3evil/x", outside.as_str()] {
+        for path in ["Topology Alpha.vst3/../../evil.txt", "../evil.txt", "evil.txt", "Topology Alpha.vst3evil/x", outside.as_str()] {
             let mut m = good.clone();
             m["plugins"][0]["bundles"][0]["files"][0]["path"] = path.into();
             let zip = zip_of(&[("bin/alpha", body), ("bin/info", b"info")], &m);
             assert!(Payload::from_bytes(Cow::Owned(zip)).is_err(), "accepted file path {path:?}");
         }
 
-        // 3. bundle names that are not this plugin's own IronJaw name
-        for (name, root) in [("IronJaw Alpha", "IJ Alpha.vst3"), ("IronJaw Alpha", "../IronJaw Alpha.vst3"), ("IJ Alpha", "IJ Alpha.vst3"), ("IronJaw ../x", "IronJaw ../x.vst3")] {
+        // 3. bundle names that are not this plugin's own Topology name
+        for (name, root) in [("Topology Alpha", "IJ Alpha.vst3"), ("Topology Alpha", "../Topology Alpha.vst3"), ("IJ Alpha", "IJ Alpha.vst3"), ("Topology ../x", "Topology ../x.vst3")] {
             let mut m = good.clone();
             m["plugins"][0]["name"] = name.into();
             m["plugins"][0]["bundles"][0]["root"] = root.into();
@@ -1853,21 +1916,21 @@ pub mod tests {
         // alpha has a newer release; beta's release is the same version (with different bytes,
         // so the test can tell which copy was installed)
         server.publish_list("0.2.1", vec![
-            server.publish("alpha", "IronJaw Alpha", "0.3.0", &plugin_zip("IronJaw Alpha", b"alpha from the release 0.3.0")),
-            server.publish("beta", "IronJaw Beta", "0.2.0", &plugin_zip("IronJaw Beta", b"beta from the release")),
+            server.publish("alpha", "Topology Alpha", "0.3.0", &plugin_zip("Topology Alpha", b"alpha from the release 0.3.0")),
+            server.publish("beta", "Topology Beta", "0.2.0", &plugin_zip("Topology Beta", b"beta from the release")),
         ]);
         let mut net = online(&server, &dirs);
         let report = apply_with(&p, &all(Op::Install, &dirs).from_source(SourceMode::Auto), &mut net);
         assert!(report.ok, "{:?}", report.log);
         assert_eq!(report.installed, ["alpha", "beta"]);
 
-        assert_eq!(fs::read(dirs.clap.join("IronJaw Alpha.clap")).unwrap(), b"alpha from the release 0.3.0");
+        assert_eq!(fs::read(dirs.clap.join("Topology Alpha.clap")).unwrap(), b"alpha from the release 0.3.0");
         assert_eq!(
-            fs::read(dirs.vst3.join("IronJaw Alpha.vst3/Contents/x86_64-win/IronJaw Alpha.vst3")).unwrap(),
+            fs::read(dirs.vst3.join("Topology Alpha.vst3/Contents/x86_64-win/Topology Alpha.vst3")).unwrap(),
             b"alpha from the release 0.3.0"
         );
         assert!(!dirs.vst3.join("README.txt").exists() && !dirs.clap.join("README.txt").exists());
-        assert_eq!(fs::read(dirs.clap.join("IronJaw Beta.clap")).unwrap(), b"beta binary 0.2.0, a little longer");
+        assert_eq!(fs::read(dirs.clap.join("Topology Beta.clap")).unwrap(), b"beta binary 0.2.0, a little longer");
         // one request for the list, one download, nothing for beta
         assert_eq!(server.count("/manifest.json"), 1);
         assert_eq!(server.count("/dl/alpha-0.3.0.zip"), 1);
@@ -1882,13 +1945,13 @@ pub mod tests {
         // --source release takes the release copy even at the same version
         let report = apply_with(&p, &plan(Op::Install, &["beta"], &[Format::Clap], &dirs).from_source(SourceMode::Release), &mut net);
         assert!(report.ok, "{:?}", report.log);
-        assert_eq!(fs::read(dirs.clap.join("IronJaw Beta.clap")).unwrap(), b"beta from the release");
+        assert_eq!(fs::read(dirs.clap.join("Topology Beta.clap")).unwrap(), b"beta from the release");
         // --source embedded (the default) never asks the network: the 0.3.0 that is installed is
         // newer than the 0.2.0 inside the launcher and is not downgraded
         let report = apply_with(&p, &plan(Op::Install, &["alpha"], &Format::ALL, &dirs), &mut offline(&dirs));
         assert!(report.ok && report.installed.is_empty());
-        assert_eq!(report.message, "IronJaw Alpha 0.3.0 is installed and is newer than 0.2.0. Left as it is.");
-        assert_eq!(fs::read(dirs.clap.join("IronJaw Alpha.clap")).unwrap(), b"alpha from the release 0.3.0");
+        assert_eq!(report.message, "Topology Alpha 0.3.0 is installed and is newer than 0.2.0. Left as it is.");
+        assert_eq!(fs::read(dirs.clap.join("Topology Alpha.clap")).unwrap(), b"alpha from the release 0.3.0");
     }
 
     #[test]
@@ -1897,7 +1960,7 @@ pub mod tests {
         let dirs = tmp.dirs();
         let p = payload("0.2.0");
         let server = Server::start();
-        server.publish_list("0.2.1", vec![server.publish("gamma", "IronJaw Gamma", "1.0.0", &plugin_zip("IronJaw Gamma", b"gamma 1.0.0"))]);
+        server.publish_list("0.2.1", vec![server.publish("gamma", "Topology Gamma", "1.0.0", &plugin_zip("Topology Gamma", b"gamma 1.0.0"))]);
 
         // not inside the launcher: unknown without the release, new with it
         let report = apply_with(&p, &plan(Op::Install, &["gamma"], &Format::ALL, &dirs), &mut online(&server, &dirs));
@@ -1910,8 +1973,8 @@ pub mod tests {
 
         let report = apply_with(&p, &plan(Op::Install, &["gamma"], &Format::ALL, &dirs).from_source(SourceMode::Auto), &mut online(&server, &dirs));
         assert!(report.ok, "{:?}", report.log);
-        assert_eq!(fs::read(dirs.clap.join("IronJaw Gamma.clap")).unwrap(), b"gamma 1.0.0");
-        assert!(dirs.vst3.join("IronJaw Gamma.vst3/Contents/x86_64-win/IronJaw Gamma.vst3").is_file());
+        assert_eq!(fs::read(dirs.clap.join("Topology Gamma.clap")).unwrap(), b"gamma 1.0.0");
+        assert!(dirs.vst3.join("Topology Gamma.vst3/Contents/x86_64-win/Topology Gamma.vst3").is_file());
 
         // listed from installed.json alone, with no connection
         fs::create_dir_all(dirs.vst3.join("IJ Gamma.vst3")).unwrap();
@@ -1919,7 +1982,7 @@ pub mod tests {
         let st = status(&p, &dirs);
         assert_eq!(st.len(), 3);
         let gamma = &st[2];
-        assert_eq!((gamma.slug.as_str(), gamma.name.as_str(), gamma.kind.as_str()), ("gamma", "IronJaw Gamma", "Test"));
+        assert_eq!((gamma.slug.as_str(), gamma.name.as_str(), gamma.kind.as_str()), ("gamma", "Topology Gamma", "Test"));
         assert_eq!((gamma.status, gamma.status_text.as_str(), gamma.embedded), (Status::Installed, "Installed 1.0.0", false));
         assert_eq!(gamma.formats, [Format::Vst3, Format::Clap]);
         assert_eq!(rows(&p, &dirs, None)[2].action, Action::Current);
@@ -1928,7 +1991,7 @@ pub mod tests {
         let report = apply_with(&p, &plan(Op::Remove, &["gamma"], &Format::ALL, &dirs), &mut offline(&dirs));
         assert!(report.ok, "{:?}", report.log);
         assert_eq!(report.removed, ["gamma"]);
-        assert!(!dirs.clap.join("IronJaw Gamma.clap").exists() && !dirs.vst3.join("IronJaw Gamma.vst3").exists());
+        assert!(!dirs.clap.join("Topology Gamma.clap").exists() && !dirs.vst3.join("Topology Gamma.vst3").exists());
         assert!(dirs.vst3.join("IJ Gamma.vst3").exists() && dirs.clap.join("dummy.txt").exists());
         assert_eq!(status(&p, &dirs).len(), 2);
         assert!(!State::load(&dirs.state).plugins.contains_key("gamma"));
@@ -1940,19 +2003,19 @@ pub mod tests {
         let dirs = tmp.dirs();
         let p = payload("0.2.0");
         let server = Server::start();
-        let good = plugin_zip("IronJaw Alpha", b"alpha 0.3.0");
-        let traversal = zip_with(&[("IronJaw Gamma.clap", Some(b"g")), ("IronJaw Gamma.vst3/../../evil.txt", Some(b"evil"))]);
-        let absolute = zip_with(&[("IronJaw Delta.clap", Some(b"d")), ("/evil.txt", Some(b"evil"))]);
-        let foreign = zip_with(&[("IronJaw Epsilon.clap", Some(b"e")), ("IronJaw Beta.clap", Some(b"overwrites another plugin"))]);
-        let foreign_dir = zip_with(&[("IronJaw Zeta.clap", Some(b"z")), ("Other Vendor.vst3/x.vst3", Some(b"x"))]);
+        let good = plugin_zip("Topology Alpha", b"alpha 0.3.0");
+        let traversal = zip_with(&[("Topology Gamma.clap", Some(b"g")), ("Topology Gamma.vst3/../../evil.txt", Some(b"evil"))]);
+        let absolute = zip_with(&[("Topology Delta.clap", Some(b"d")), ("/evil.txt", Some(b"evil"))]);
+        let foreign = zip_with(&[("Topology Epsilon.clap", Some(b"e")), ("Topology Beta.clap", Some(b"overwrites another plugin"))]);
+        let foreign_dir = zip_with(&[("Topology Zeta.clap", Some(b"z")), ("Other Vendor.vst3/x.vst3", Some(b"x"))]);
         let empty = zip_with(&[("README.txt", Some(b"nothing else"))]);
         server.publish_list("0.2.1", vec![
-            server.publish("alpha", "IronJaw Alpha", "0.3.0", &good),
-            server.publish("gamma", "IronJaw Gamma", "1.0.0", &traversal),
-            server.publish("delta", "IronJaw Delta", "1.0.0", &absolute),
-            server.publish("epsilon", "IronJaw Epsilon", "1.0.0", &foreign),
-            server.publish("zeta", "IronJaw Zeta", "1.0.0", &foreign_dir),
-            server.publish("eta", "IronJaw Eta", "1.0.0", &empty),
+            server.publish("alpha", "Topology Alpha", "0.3.0", &good),
+            server.publish("gamma", "Topology Gamma", "1.0.0", &traversal),
+            server.publish("delta", "Topology Delta", "1.0.0", &absolute),
+            server.publish("epsilon", "Topology Epsilon", "1.0.0", &foreign),
+            server.publish("zeta", "Topology Zeta", "1.0.0", &foreign_dir),
+            server.publish("eta", "Topology Eta", "1.0.0", &empty),
         ]);
         // after the list was made, alpha's file on the server is swapped (same length)
         let mut swapped = good.clone();
@@ -1964,12 +2027,12 @@ pub mod tests {
         assert!(!report.ok && report.installed.is_empty());
         let errors: Vec<&str> = report.failed.iter().map(|f| f.error.as_str()).collect();
         assert_eq!(errors.len(), 6, "{errors:?}");
-        assert_eq!(errors[0], "The download of IronJaw Alpha did not match its checksum and was discarded.");
+        assert_eq!(errors[0], "The download of Topology Alpha did not match its checksum and was discarded.");
         assert!(errors[1].contains("Unsafe path") && errors[1].contains("parent folder"), "{}", errors[1]);
         assert!(errors[2].contains("Unsafe path") && errors[2].contains("absolute"), "{}", errors[2]);
-        assert_eq!(errors[3], "Unexpected file \"IronJaw Beta.clap\" in the download of IronJaw Epsilon.");
-        assert_eq!(errors[4], "Unexpected file \"Other Vendor.vst3/x.vst3\" in the download of IronJaw Zeta.");
-        assert_eq!(errors[5], "The download of IronJaw Eta has no plugin in it.");
+        assert_eq!(errors[3], "Unexpected file \"Topology Beta.clap\" in the download of Topology Epsilon.");
+        assert_eq!(errors[4], "Unexpected file \"Other Vendor.vst3/x.vst3\" in the download of Topology Zeta.");
+        assert_eq!(errors[5], "The download of Topology Eta has no plugin in it.");
 
         // nothing reached the plugin folders, nothing outside them, nothing was recorded
         assert!(!tmp.0.join("evil.txt").exists() && !dirs.vst3.join("evil.txt").exists());
@@ -1979,12 +2042,12 @@ pub mod tests {
         assert!(!dirs.cache.join(release::cache_name(&online(&server, &dirs).list().unwrap().plugins[0])).exists());
 
         // wrong size: the list promises more bytes than the server has
-        let mut entry = server.publish("alpha", "IronJaw Alpha", "0.3.0", &good);
+        let mut entry = server.publish("alpha", "Topology Alpha", "0.3.0", &good);
         entry["bytes"] = (good.len() + 1).into();
         server.publish_list("0.2.1", vec![entry]);
         let report = apply_with(&p, &plan(Op::Install, &["alpha"], &Format::ALL, &dirs).from_source(SourceMode::Release), &mut online(&server, &dirs));
-        assert_eq!(report.message, "The download of IronJaw Alpha is the wrong size and was discarded.");
-        assert!(!dirs.clap.join("IronJaw Alpha.clap").exists());
+        assert_eq!(report.message, "The download of Topology Alpha is the wrong size and was discarded.");
+        assert!(!dirs.clap.join("Topology Alpha.clap").exists());
     }
 
     #[test]
@@ -1995,8 +2058,8 @@ pub mod tests {
         let server = Server::start();
         // "alpha" renamed to beta's name, and a new id that claims alpha's name
         server.publish_list("0.2.1", vec![
-            server.publish("alpha", "IronJaw Beta", "0.9.0", &plugin_zip("IronJaw Beta", b"x")),
-            server.publish("omega", "IronJaw Alpha", "0.9.0", &plugin_zip("IronJaw Alpha", b"y")),
+            server.publish("alpha", "Topology Beta", "0.9.0", &plugin_zip("Topology Beta", b"x")),
+            server.publish("omega", "Topology Alpha", "0.9.0", &plugin_zip("Topology Alpha", b"y")),
         ]);
         let report = apply_with(&p, &plan(Op::Install, &["alpha", "omega"], &Format::ALL, &dirs).from_source(SourceMode::Auto), &mut online(&server, &dirs));
         assert_eq!(report.failed.len(), 2);
@@ -2018,12 +2081,12 @@ pub mod tests {
         assert!(report.ok, "{:?}", report.log);
         assert_eq!(report.installed, ["alpha", "beta"]);
         assert_eq!(report.notes, ["Could not reach GitHub to look for newer versions. Used the copies inside this launcher."]);
-        assert_eq!(fs::read(dirs.clap.join("IronJaw Alpha.clap")).unwrap(), b"alpha binary 0.2.0");
+        assert_eq!(fs::read(dirs.clap.join("Topology Alpha.clap")).unwrap(), b"alpha binary 0.2.0");
 
         // release: each plugin fails with a plain sentence and nothing changes
         let report = apply_with(&p, &plan(Op::Install, &["alpha", "gamma"], &Format::ALL, &dirs).from_source(SourceMode::Release), &mut offline(&dirs));
         assert!(!report.ok && report.installed.is_empty());
-        assert_eq!(report.failed[0].error, "Could not reach GitHub, so IronJaw Alpha was not downloaded.");
+        assert_eq!(report.failed[0].error, "Could not reach GitHub, so Topology Alpha was not downloaded.");
         assert_eq!(report.failed[1].error, "Could not reach GitHub, so gamma was not downloaded.");
 
         // a list from a newer schema: the too-old sentence
@@ -2039,10 +2102,10 @@ pub mod tests {
         let dirs = tmp.dirs();
         let p = payload("0.2.0");
         let server = Server::start();
-        server.publish_list("0.3.0", vec![
-            server.publish("alpha", "IronJaw Alpha", "0.3.0", &plugin_zip("IronJaw Alpha", b"alpha 0.3.0")),
-            server.publish("beta", "IronJaw Beta", "0.3.0", &plugin_zip("IronJaw Beta", b"beta 0.3.0")),
-            server.publish("gamma", "IronJaw Gamma", "1.0.0", &plugin_zip("IronJaw Gamma", b"gamma 1.0.0")),
+        server.publish_list("9.0.0", vec![
+            server.publish("alpha", "Topology Alpha", "0.3.0", &plugin_zip("Topology Alpha", b"alpha 0.3.0")),
+            server.publish("beta", "Topology Beta", "0.3.0", &plugin_zip("Topology Beta", b"beta 0.3.0")),
+            server.publish("gamma", "Topology Gamma", "1.0.0", &plugin_zip("Topology Gamma", b"gamma 1.0.0")),
         ]);
         // alpha is installed as CLAP only; beta and gamma are not installed
         apply(&p, &plan(Op::Install, &["alpha"], &[Format::Clap], &dirs));
@@ -2050,14 +2113,14 @@ pub mod tests {
         let list = net.list().unwrap().clone();
 
         let info = check(&p, &dirs, &list);
-        assert!(info.launcher_update && info.latest_launcher.as_deref() == Some("0.3.0"));
+        assert!(info.launcher_update && info.latest_launcher.as_deref() == Some("9.0.0"));
         let actions: Vec<(&str, Action, bool)> = info.rows.iter().map(|r| (r.plugin.slug.as_str(), r.action, r.download)).collect();
         assert_eq!(actions, [("alpha", Action::Update, true), ("beta", Action::Install, true), ("gamma", Action::New, true)]);
         let lines = info.lines();
         assert_eq!(lines.len(), 4);
         assert!(lines[0].starts_with("alpha") && lines[0].contains("installed 0.2.0") && lines[0].ends_with("update to 0.3.0 (download from GitHub)"), "{}", lines[0]);
         assert!(lines[2].contains("embedded -") && lines[2].contains("new;"), "{}", lines[2]);
-        assert!(lines[3].contains("0.3.0 is out"), "{}", lines[3]);
+        assert!(lines[3].contains("9.0.0 is out"), "{}", lines[3]);
 
         // update everything the list names: only alpha changes, and only its CLAP
         let update = plan(Op::Update, &["alpha", "beta", "gamma"], &Format::ALL, &dirs).from_source(SourceMode::Release);
@@ -2065,10 +2128,10 @@ pub mod tests {
         assert!(report.ok, "{:?}", report.log);
         assert_eq!(report.installed, ["alpha"]);
         assert_eq!(report.message, "Updated 1 plugin. Rescan plugins in your host.");
-        assert_eq!(report.notes, ["IronJaw Beta is not installed.", "IronJaw Gamma is not installed."]);
-        assert_eq!(fs::read(dirs.clap.join("IronJaw Alpha.clap")).unwrap(), b"alpha 0.3.0");
+        assert_eq!(report.notes, ["Topology Beta is not installed.", "Topology Gamma is not installed."]);
+        assert_eq!(fs::read(dirs.clap.join("Topology Alpha.clap")).unwrap(), b"alpha 0.3.0");
         assert!(!dirs.vst3.exists());
-        assert!(!dirs.clap.join("IronJaw Beta.clap").exists() && !dirs.clap.join("IronJaw Gamma.clap").exists());
+        assert!(!dirs.clap.join("Topology Beta.clap").exists() && !dirs.clap.join("Topology Gamma.clap").exists());
         assert_eq!(server.count("/dl/beta-0.3.0.zip") + server.count("/dl/gamma-1.0.0.zip"), 0);
 
         // again: nothing to do, nothing downloaded
@@ -2086,8 +2149,8 @@ pub mod tests {
         let dirs = tmp.dirs();
         let p = payload("0.2.0");
         let server = Server::start();
-        let zip = plugin_zip("IronJaw Alpha", b"alpha 0.3.0");
-        server.publish_list("0.2.1", vec![server.publish("alpha", "IronJaw Alpha", "0.3.0", &zip)]);
+        let zip = plugin_zip("Topology Alpha", b"alpha 0.3.0");
+        server.publish_list("0.2.1", vec![server.publish("alpha", "Topology Alpha", "0.3.0", &zip)]);
 
         // the window: checks, downloads into the cache, writes the plan
         let mut window = online(&server, &dirs);
@@ -2100,7 +2163,7 @@ pub mod tests {
         assert!(!json.contains("http") && !json.contains("sha256") && !json.contains("0.3.0"), "{json}");
 
         // ... and then something swaps the cached file for a zip that would write elsewhere
-        let evil = zip_with(&[("IronJaw Alpha.clap", Some(b"evil")), ("IronJaw Alpha.vst3/../../evil.txt", Some(b"evil"))]);
+        let evil = zip_with(&[("Topology Alpha.clap", Some(b"evil")), ("Topology Alpha.vst3/../../evil.txt", Some(b"evil"))]);
         fs::write(&cached, &evil).unwrap();
 
         // the install step (what `--apply` does): its own list, its own check of every byte,
@@ -2110,7 +2173,7 @@ pub mod tests {
         let report = apply_with(&p, &back, &mut step);
         assert!(report.ok, "{:?}", report.log);
         assert_eq!(server.count("/manifest.json"), 2);
-        assert_eq!(fs::read(dirs.clap.join("IronJaw Alpha.clap")).unwrap(), b"alpha 0.3.0");
+        assert_eq!(fs::read(dirs.clap.join("Topology Alpha.clap")).unwrap(), b"alpha 0.3.0");
         assert!(!tmp.0.join("evil.txt").exists());
         assert_eq!(fs::read(&cached).unwrap(), evil, "the install step wrote to the cache");
 
@@ -2127,7 +2190,7 @@ pub mod tests {
         let release_only = plan(Op::Install, &["alpha"], &Format::ALL, &dirs).from_source(SourceMode::Release);
         let report = apply_with(&p, &release_only, &mut offline(&dirs));
         assert!(!report.ok);
-        assert!(!dirs.clap.join("IronJaw Alpha.clap").exists());
+        assert!(!dirs.clap.join("Topology Alpha.clap").exists());
     }
 
     #[test]
@@ -2135,17 +2198,17 @@ pub mod tests {
         let tmp = Tmp::new();
         let dirs = tmp.dirs();
         let p = payload("0.2.0");
-        fs::create_dir_all(dirs.vst3.join("IronJaw Alpha.vst3")).unwrap();
+        fs::create_dir_all(dirs.vst3.join("Topology Alpha.vst3")).unwrap();
         fs::create_dir_all(&dirs.clap).unwrap();
-        fs::write(dirs.clap.join("IronJaw Alpha.clap"), b"old").unwrap();
+        fs::write(dirs.clap.join("Topology Alpha.clap"), b"old").unwrap();
         // exactly what launcher 0.2.0 wrote: no "type", no source
         let old = serde_json::json!({
             "schema": 1,
             "plugins": { "alpha": {
-                "name": "IronJaw Alpha", "version": "0.1.0",
+                "name": "Topology Alpha", "version": "0.1.0",
                 "items": [
-                    { "format": "vst3", "path": dirs.vst3.join("IronJaw Alpha.vst3"), "version": "0.1.0" },
-                    { "format": "clap", "path": dirs.clap.join("IronJaw Alpha.clap"), "version": "0.1.0" },
+                    { "format": "vst3", "path": dirs.vst3.join("Topology Alpha.vst3"), "version": "0.1.0" },
+                    { "format": "clap", "path": dirs.clap.join("Topology Alpha.clap"), "version": "0.1.0" },
                 ],
             }},
         });
@@ -2156,9 +2219,289 @@ pub mod tests {
         assert_eq!((st[0].status, st[0].installed_version.as_deref()), (Status::UpdateAvailable, Some("0.1.0")));
         assert_eq!(st[0].formats, [Format::Vst3, Format::Clap]);
         assert!(apply(&p, &plan(Op::Update, &["alpha", "beta"], &Format::ALL, &dirs)).ok);
-        assert_eq!(fs::read(dirs.clap.join("IronJaw Alpha.clap")).unwrap(), b"alpha binary 0.2.0");
+        assert_eq!(fs::read(dirs.clap.join("Topology Alpha.clap")).unwrap(), b"alpha binary 0.2.0");
         let state = State::load(&dirs.state);
         assert_eq!((state.plugins["alpha"].version.as_str(), state.plugins["alpha"].kind.as_str()), ("0.2.0", "Test"));
         assert_eq!(apply(&p, &all(Op::Remove, &dirs)).removed, ["alpha"]);
+    }
+
+    // ----- the rename: "IronJaw <product>" copies of launcher 0.3.0 and older -----
+
+    /// What launcher 0.3.0 left behind: "IronJaw Alpha" (both formats, recorded at 0.1.0) and an
+    /// unrecorded "IronJaw Beta.clap", next to bundles that are not ours and must never be touched.
+    fn seed_old_names(tmp: &Tmp, dirs: &Dirs) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let old_vst3 = dirs.vst3.join("IronJaw Alpha.vst3");
+        let old_bin = old_vst3.join("Contents/x86_64-win/IronJaw Alpha.vst3");
+        fs::create_dir_all(old_bin.parent().unwrap()).unwrap();
+        fs::write(&old_bin, b"alpha 0.1.0").unwrap();
+        fs::create_dir_all(&dirs.clap).unwrap();
+        fs::write(dirs.clap.join("IronJaw Alpha.clap"), b"alpha 0.1.0").unwrap();
+        fs::write(dirs.clap.join("IronJaw Beta.clap"), b"beta, copied by hand").unwrap();
+        let old = serde_json::json!({
+            "schema": 1,
+            "plugins": { "alpha": {
+                "name": "IronJaw Alpha", "version": "0.1.0",
+                "items": [
+                    { "format": "vst3", "path": old_vst3, "version": "0.1.0" },
+                    { "format": "clap", "path": dirs.clap.join("IronJaw Alpha.clap"), "version": "0.1.0" },
+                ],
+            }},
+        });
+        fs::create_dir_all(dirs.state.parent().unwrap()).unwrap();
+        fs::write(&dirs.state, old.to_string()).unwrap();
+
+        // neighbours: other "IronJaw" products, odd spellings, near misses, backups, another vendor
+        let neighbour_dirs = vec![
+            dirs.vst3.join("IronJaw Tamer.vst3/Contents/x86_64-win"),
+            dirs.vst3.join("IronJaw Carve.vst3"),
+            dirs.vst3.join("Ironjaw Pulsar.vst3"),
+            dirs.vst3.join("IronJaw Gamma.vst3"),
+            dirs.vst3.join("IronJaw Alphabet.vst3"),
+            dirs.vst3.join("IronJaw Alpha.vst3.backup"),
+            dirs.vst3.join("IJ Alpha.vst3"),
+            dirs.vst3.join("Other Vendor.vst3"),
+            tmp.0.join("elsewhere").join("IronJaw Alpha.vst3"),
+        ];
+        for d in &neighbour_dirs {
+            fs::create_dir_all(d).unwrap();
+        }
+        let neighbour_files = vec![
+            dirs.vst3.join("IronJaw Tamer.vst3/Contents/x86_64-win/IronJaw Tamer.vst3"),
+            dirs.clap.join("IronJaw Tamer.clap"),
+            dirs.clap.join("IronJaw Carve.clap"),
+            dirs.clap.join("Ironjaw Pulsar.clap"),
+            dirs.clap.join("IronJaw Gamma.clap"),
+            dirs.clap.join("IronJaw Alpha Extra.clap"),
+            dirs.clap.join("IronJaw Alpha.clap.bak"),
+            dirs.clap.join("IronJaw Beta.vst3"), // a CLAP folder is not where a VST3 lives
+            dirs.vst3.join("IronJaw Alpha.clap"), // nor the other way round
+            dirs.clap.join("IJ Beta.clap"),
+        ];
+        for f in &neighbour_files {
+            fs::write(f, b"keep me").unwrap();
+        }
+        (neighbour_dirs, neighbour_files)
+    }
+
+    fn assert_untouched(neighbours: &(Vec<PathBuf>, Vec<PathBuf>)) {
+        for d in &neighbours.0 {
+            assert!(d.is_dir(), "deleted {}", d.display());
+        }
+        for f in &neighbours.1 {
+            assert_eq!(fs::read(f).unwrap(), b"keep me", "touched {}", f.display());
+        }
+    }
+
+    #[test]
+    fn old_named_copies_count_as_installed_and_update_to_the_new_name() {
+        let tmp = Tmp::new();
+        let dirs = tmp.dirs();
+        let p = payload("0.2.0");
+        let neighbours = seed_old_names(&tmp, &dirs);
+
+        // shown as installed, with an update: alpha at its recorded version, beta's unknown
+        let st = status(&p, &dirs);
+        assert_eq!(st.len(), 2, "{st:?}");
+        assert_eq!((st[0].name.as_str(), st[0].status, st[0].installed_version.as_deref()), ("Topology Alpha", Status::UpdateAvailable, Some("0.1.0")));
+        assert_eq!(st[0].formats, [Format::Vst3, Format::Clap]);
+        assert!(st[0].paths.iter().all(|p| p.contains("IronJaw Alpha.")), "{:?}", st[0].paths);
+        assert_eq!((st[1].status, st[1].installed_version.clone(), st[1].formats.clone()), (Status::UpdateAvailable, None, vec![Format::Clap]));
+        assert!(rows(&p, &dirs, None).iter().all(|r| r.action == Action::Update));
+        let remove_all = plan(Op::Remove, &["alpha", "beta"], &Format::ALL, &dirs);
+        assert_eq!(remove_targets(&p, &remove_all).len(), 3);
+
+        // update: writes the new names (only the formats that were there), then removes the old ones
+        let report = apply(&p, &plan(Op::Update, &["alpha", "beta"], &Format::ALL, &dirs));
+        assert!(report.ok, "{:?}", report.log);
+        assert_eq!(report.installed, ["alpha", "beta"]);
+        assert!(report.notes.is_empty(), "{:?}", report.notes);
+        assert_eq!(report.log.iter().filter(|l| l.starts_with("Removed the old copy")).count(), 3, "{:?}", report.log);
+        assert_eq!(fs::read(dirs.vst3.join("Topology Alpha.vst3/Contents/x86_64-win/Topology Alpha.vst3")).unwrap(), b"alpha binary 0.2.0");
+        assert_eq!(fs::read(dirs.clap.join("Topology Alpha.clap")).unwrap(), b"alpha binary 0.2.0");
+        assert_eq!(fs::read(dirs.clap.join("Topology Beta.clap")).unwrap(), b"beta binary 0.2.0, a little longer");
+        assert!(!dirs.vst3.join("Topology Beta.vst3").exists(), "update installed a format that was not there");
+        for gone in [dirs.vst3.join("IronJaw Alpha.vst3"), dirs.clap.join("IronJaw Alpha.clap"), dirs.clap.join("IronJaw Beta.clap")] {
+            assert!(!gone.exists(), "{} is still there", gone.display());
+        }
+        assert_untouched(&neighbours);
+
+        // the record now names only the new bundles
+        let state = State::load(&dirs.state);
+        let alpha = &state.plugins["alpha"];
+        assert_eq!((alpha.name.as_str(), alpha.version.as_str(), alpha.items.len()), ("Topology Alpha", "0.2.0", 2));
+        assert!(alpha.items.iter().all(|i| i.path.contains("Topology Alpha.")), "{:?}", alpha.items);
+        let st = status(&p, &dirs);
+        assert!(st.iter().all(|s| s.status == Status::Installed && s.status_text == "Installed 0.2.0"), "{st:?}");
+        assert_eq!(apply(&p, &plan(Op::Update, &["alpha", "beta"], &Format::ALL, &dirs)).message, "Everything is already up to date.");
+        assert_untouched(&neighbours);
+    }
+
+    #[test]
+    fn install_all_over_old_names_leaves_only_the_new_names() {
+        let tmp = Tmp::new();
+        let dirs = tmp.dirs();
+        let p = payload("0.2.0");
+        let neighbours = seed_old_names(&tmp, &dirs);
+
+        let report = apply(&p, &all(Op::Install, &dirs));
+        assert!(report.ok, "{:?}", report.log);
+        assert_eq!(report.installed, ["alpha", "beta"]);
+        let names = |dir: &Path| {
+            let mut v: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names(&dirs.vst3), [
+            "IJ Alpha.vst3", "IronJaw Alpha.clap", "IronJaw Alpha.vst3.backup", "IronJaw Alphabet.vst3", "IronJaw Carve.vst3",
+            "IronJaw Gamma.vst3", "IronJaw Tamer.vst3", "Ironjaw Pulsar.vst3", "Other Vendor.vst3", "Topology Alpha.vst3", "Topology Beta.vst3",
+        ]);
+        assert_eq!(names(&dirs.clap), [
+            "IJ Beta.clap", "IronJaw Alpha Extra.clap", "IronJaw Alpha.clap.bak", "IronJaw Beta.vst3", "IronJaw Carve.clap", "IronJaw Gamma.clap",
+            "IronJaw Tamer.clap", "Ironjaw Pulsar.clap", "Topology Alpha.clap", "Topology Beta.clap",
+        ]);
+        assert_untouched(&neighbours);
+        // and Remove takes only ours with it
+        let report = apply(&p, &all(Op::Remove, &dirs));
+        assert_eq!(report.removed, ["alpha", "beta"]);
+        assert!(!dirs.vst3.join("Topology Alpha.vst3").exists() && !dirs.clap.join("Topology Beta.clap").exists());
+        assert_untouched(&neighbours);
+        assert!(State::load(&dirs.state).plugins.is_empty());
+    }
+
+    #[test]
+    fn remove_takes_whichever_name_is_there() {
+        let tmp = Tmp::new();
+        let dirs = tmp.dirs();
+        let p = payload("0.2.0");
+        let neighbours = seed_old_names(&tmp, &dirs);
+        // only the old names
+        let report = apply(&p, &plan(Op::Remove, &["alpha"], &Format::ALL, &dirs));
+        assert!(report.ok, "{:?}", report.log);
+        assert_eq!(report.removed, ["alpha"]);
+        assert!(!dirs.vst3.join("IronJaw Alpha.vst3").exists() && !dirs.clap.join("IronJaw Alpha.clap").exists());
+        assert!(!State::load(&dirs.state).plugins.contains_key("alpha"));
+        // both names at once (an old copy that could not be removed earlier): both go
+        apply(&p, &plan(Op::Install, &["beta"], &[Format::Vst3], &dirs));
+        assert!(dirs.clap.join("IronJaw Beta.clap").exists(), "a VST3-only install touched the CLAP folder");
+        fs::write(dirs.clap.join("Topology Beta.clap"), b"new").unwrap();
+        assert_eq!(status(&p, &dirs)[1].paths.len(), 3);
+        let report = apply(&p, &plan(Op::Remove, &["beta"], &[Format::Clap], &dirs));
+        assert_eq!(report.removed, ["beta"]);
+        assert!(!dirs.clap.join("IronJaw Beta.clap").exists() && !dirs.clap.join("Topology Beta.clap").exists());
+        assert!(dirs.vst3.join("Topology Beta.vst3").exists());
+        assert_untouched(&neighbours);
+    }
+
+    #[test]
+    fn a_list_from_before_the_rename_still_matches_and_installs() {
+        let tmp = Tmp::new();
+        let dirs = tmp.dirs();
+        let p = payload("0.2.0");
+        let server = Server::start();
+        // what is published today: old names, older versions, zips with old-named bundles
+        server.publish_list("0.2.0", vec![
+            server.publish("alpha", "IronJaw Alpha", "0.1.0", &plugin_zip("IronJaw Alpha", b"alpha 0.1.0 release")),
+            server.publish("beta", "IronJaw Beta", "0.1.0", &plugin_zip("IronJaw Beta", b"beta 0.1.0 release")),
+        ]);
+        let mut net = online(&server, &dirs);
+        let list = net.list().unwrap().clone();
+        let info = check(&p, &dirs, &list);
+        assert!(!info.launcher_update);
+        let view: Vec<(&str, Option<&str>, Action, Option<&str>, bool)> = info
+            .rows
+            .iter()
+            .map(|r| (r.plugin.name.as_str(), r.release_version.as_deref(), r.action, r.target_version.as_deref(), r.download))
+            .collect();
+        assert_eq!(view, [
+            ("Topology Alpha", Some("0.1.0"), Action::Install, Some("0.2.0"), false),
+            ("Topology Beta", Some("0.1.0"), Action::Install, Some("0.2.0"), false),
+        ]);
+        // auto: the launcher's newer copies, under the new names; nothing downloaded
+        let report = apply_with(&p, &all(Op::Install, &dirs).from_source(SourceMode::Auto), &mut net);
+        assert!(report.ok, "{:?}", report.log);
+        assert_eq!(fs::read(dirs.clap.join("Topology Alpha.clap")).unwrap(), b"alpha binary 0.2.0");
+        assert_eq!(server.count("/dl/alpha-0.1.0.zip"), 0);
+        // the release copy on request: older than what is installed, so it is left alone
+        let report = apply_with(&p, &plan(Op::Install, &["alpha"], &Format::ALL, &dirs).from_source(SourceMode::Release), &mut net);
+        assert_eq!(report.message, "Topology Alpha 0.2.0 is installed and is newer than 0.1.0. Left as it is.");
+        // on an empty folder it installs under the name its zip has, and counts as alpha's older copy
+        let fresh = Tmp::new();
+        let fdirs = fresh.dirs();
+        let report = apply_with(&p, &plan(Op::Install, &["alpha"], &Format::ALL, &fdirs).from_source(SourceMode::Release), &mut online(&server, &fdirs));
+        assert!(report.ok, "{:?}", report.log);
+        assert_eq!(fs::read(fdirs.clap.join("IronJaw Alpha.clap")).unwrap(), b"alpha 0.1.0 release");
+        let st = &status(&p, &fdirs)[0];
+        assert_eq!((st.status, st.installed_version.as_deref()), (Status::UpdateAvailable, Some("0.1.0")));
+        // ... which the next update turns into one new-named copy
+        assert_eq!(apply(&p, &plan(Op::Update, &["alpha"], &Format::ALL, &fdirs)).installed, ["alpha"]);
+        assert!(fdirs.clap.join("Topology Alpha.clap").exists() && !fdirs.clap.join("IronJaw Alpha.clap").exists());
+        assert!(fdirs.vst3.join("Topology Alpha.vst3").exists() && !fdirs.vst3.join("IronJaw Alpha.vst3").exists());
+    }
+
+    #[test]
+    fn a_zip_may_use_either_name_of_a_renamed_product() {
+        // list says "Topology Alpha", the zip still has "IronJaw Alpha" bundles, and the reverse
+        let open = |zip: Vec<u8>, name: &str| Payload::from_plugin_zip(zip, "alpha", name, "Test", "0.3.0");
+        for (listed, packed) in [("Topology Alpha", "IronJaw Alpha"), ("IronJaw Alpha", "Topology Alpha"), ("Topology Alpha", "Topology Alpha")] {
+            let payload = open(plugin_zip(packed, b"x"), listed).unwrap_or_else(|e| panic!("{listed} / {packed}: {e}"));
+            let plugin = &payload.manifest.plugins[0];
+            assert_eq!(plugin.name, packed);
+            assert_eq!(plugin.bundle(Format::Clap).unwrap().root, format!("{packed}.clap"));
+            assert_eq!(plugin.bundle(Format::Vst3).unwrap().files[0].path, format!("{packed}.vst3/Contents/x86_64-win/{packed}.vst3"));
+        }
+        // both names in one zip, or a name of something that was never renamed, is refused
+        let both = zip_with(&[("Topology Alpha.clap", Some(&b"x"[..])), ("IronJaw Alpha.vst3/x.vst3", Some(&b"x"[..]))]);
+        assert!(open(both, "Topology Alpha").err().unwrap().contains("Unexpected file \"IronJaw Alpha.vst3/x.vst3\""));
+        let gamma = Payload::from_plugin_zip(plugin_zip("IronJaw Gamma", b"x"), "gamma", "Topology Gamma", "Test", "1.0.0");
+        assert!(gamma.err().unwrap().contains("Unexpected file"));
+        // another id may not borrow alpha's old name
+        let borrowed = Payload::from_plugin_zip(plugin_zip("IronJaw Alpha", b"x"), "omega", "Topology Alpha", "Test", "1.0.0");
+        assert!(borrowed.is_err());
+    }
+
+    #[test]
+    fn names_of_renamed_products() {
+        use crate::payload::{other_name, same_name};
+        assert_eq!(other_name("g-bus", "Topology G-Bus").as_deref(), Some("IronJaw G-Bus"));
+        assert_eq!(other_name("g-bus", "IronJaw G-Bus").as_deref(), Some("Topology G-Bus"));
+        assert_eq!(other_name("vca-2500", "Topology 2500").as_deref(), Some("IronJaw 2500"));
+        assert_eq!(other_name("spacemaker", "Topology Spacemaker").as_deref(), Some("IronJaw Spacemaker"));
+        // only the seven, only under their own ids, only exact
+        for (slug, name) in [("tamer", "Topology Tamer"), ("carve", "IronJaw Carve"), ("pulsar", "Ironjaw Pulsar"), ("g-bus", "Topology G-Bus 2"),
+            ("fet-76", "Topology G-Bus"), ("g-bus", "topology G-Bus"), ("g-bus", "IJ G-Bus"), ("g-bus", "Topology ")] {
+            assert_eq!(other_name(slug, name), None, "{slug} {name}");
+        }
+        assert!(same_name("g-bus", "Topology G-Bus", "IronJaw G-Bus") && same_name("g-bus", "Topology G-Bus", "topology g-bus"));
+        assert!(!same_name("tamer", "Topology Tamer", "IronJaw Tamer"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_old_copy_that_cannot_be_removed_does_not_fail_the_install() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = Tmp::new();
+        let dirs = tmp.dirs();
+        let p = payload("0.2.0");
+        let neighbours = seed_old_names(&tmp, &dirs);
+        let old = dirs.clap.join("IronJaw Alpha.clap");
+        // a host holds the old CLAP open, without sharing delete access
+        let held = fs::OpenOptions::new().read(true).share_mode(1).open(&old).unwrap();
+        let report = apply(&p, &plan(Op::Install, &["alpha"], &Format::ALL, &dirs));
+        assert!(report.ok, "{:?}", report.log);
+        assert_eq!(report.installed, ["alpha"]);
+        assert_eq!(report.message, "Installed 1 plugin. Rescan plugins in your host.");
+        assert_eq!(report.notes.len(), 1, "{:?}", report.notes);
+        assert!(report.notes[0].starts_with("Topology Alpha is installed, but the old copy ") && report.notes[0].contains("could not be removed (it is in use"), "{}", report.notes[0]);
+        assert!(dirs.clap.join("Topology Alpha.clap").exists() && old.exists());
+        assert!(!dirs.vst3.join("IronJaw Alpha.vst3").exists(), "the VST3 old copy was free and should be gone");
+        // still listed: both copies, the old one's version keeps the update on offer
+        let st = &status(&p, &dirs)[0];
+        assert_eq!((st.status, st.paths.len()), (Status::UpdateAvailable, 3));
+        drop(held);
+        let report = apply(&p, &plan(Op::Update, &["alpha"], &Format::ALL, &dirs));
+        assert!(report.ok && report.notes.is_empty(), "{:?}", report.log);
+        assert!(!old.exists());
+        assert_eq!(status(&p, &dirs)[0].status, Status::Installed);
+        assert_untouched(&neighbours);
     }
 }

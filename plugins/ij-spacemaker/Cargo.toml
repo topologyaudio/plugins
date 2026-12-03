@@ -11,6 +11,8 @@ crate-type = ["cdylib", "lib"]
 [dependencies]
 nih_plug = { workspace = true }
 ij-ui = { path = "../../crates/ij-ui" }
+ij-tap = { path = "../../crates/ij-tap" }
+ij-dsp = { path = "../../crates/ij-dsp" }
 
 [features]
 standalone = ["nih_plug/standalone"]

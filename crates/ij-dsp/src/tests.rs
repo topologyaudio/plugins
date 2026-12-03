@@ -143,3 +143,59 @@ fn tables_converted() {
     assert_eq!(tables::tape800_voicing::VAR_DEF[105], 5.65968900);
     assert_eq!(tables::opto2a::GAIN_TAB[0], -46.447);
 }
+
+#[test]
+fn bad_samples_do_not_panic_or_stick() {
+    let sr = 48000.0;
+    for name in MODELS {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut m = prepared(name, sr);
+            let mut l = sine(24000, 220.0, 0.5, sr);
+            let mut r = sine(24000, 220.0, 0.5, sr);
+            l[1000] = bad;
+            r[1001] = bad;
+            for x in l[4000..4100].iter_mut().chain(r[4050..4200].iter_mut()) {
+                *x = bad;
+            }
+            let (l, r) = run(m.as_mut(), l, r);
+            assert!(l.iter().chain(r.iter()).all(|x| x.is_finite()), "{name}: {bad} reached the output");
+            // and the model keeps working afterwards: nothing is stuck in its state
+            let (l2, r2) = run(m.as_mut(), sine(24000, 220.0, 0.5, sr), sine(24000, 220.0, 0.5, sr));
+            assert!(l2.iter().chain(r2.iter()).all(|x| x.is_finite()), "{name}: not finite after {bad}");
+            assert!(l2[12000..].iter().any(|x| x.abs() > 1e-3), "{name}: silent after {bad}");
+        }
+    }
+}
+
+#[test]
+fn a_whole_block_of_bad_samples_is_survived() {
+    for name in MODELS {
+        let mut m = prepared(name, 44100.0);
+        let (l, r) = run(m.as_mut(), vec![f32::NAN; 4096], vec![f32::INFINITY; 4096]);
+        assert!(l.iter().chain(r.iter()).all(|x| x.is_finite()), "{name}");
+    }
+}
+
+#[test]
+fn scrub_leaves_finite_samples_bit_identical() {
+    let src: Vec<f32> = vec![0.0, -0.0, 1.0, -1.0, f32::MIN_POSITIVE, 1.0e-40, -3.4e38, 3.4e38, 0.123_456_79];
+    let (mut l, mut r) = (src.clone(), src.clone());
+    common::scrub(&mut l, &mut r);
+    for (a, b) in src.iter().zip(l.iter().zip(r.iter())) {
+        assert_eq!(a.to_bits(), b.0.to_bits());
+        assert_eq!(a.to_bits(), b.1.to_bits());
+    }
+    let (mut l, mut r) = (vec![f32::NAN, 0.5, f32::INFINITY], vec![f32::NEG_INFINITY, -0.5, f32::NAN]);
+    common::scrub(&mut l, &mut r);
+    assert_eq!((l, r), (vec![0.0, 0.5, 0.0], vec![0.0, -0.5, 0.0]));
+}
+
+#[test]
+fn the_triode_table_lookup_takes_any_number() {
+    let mut t = analog::Triode::default();
+    t.configure(48000.0);
+    for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.0e300, -1.0e300, 0.0] {
+        let _ = t.lookup_v(v);   // must not panic
+    }
+    assert!(t.lookup_v(0.0).is_finite());
+}

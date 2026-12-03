@@ -187,6 +187,7 @@ impl GBus {
         if !self.enabled {
             return;
         }
+        crate::common::scrub(lb, rb);
         let n = lb.len().min(rb.len());
         let mix = self.p.mix;
         for i in 0..n {

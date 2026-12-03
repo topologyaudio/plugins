@@ -13,13 +13,18 @@ use std::{
 
 /// (bundle name, slug, type shown in the list)
 const PLUGINS: &[(&str, &str, &str)] = &[
-    ("IronJaw G-Bus", "g-bus", "Bus compressor"),
-    ("IronJaw P-EQ 1A", "p-eq-1a", "Program EQ"),
-    ("IronJaw FET-76", "fet-76", "FET limiter"),
-    ("IronJaw Opto-2A", "opto-2a", "Opto leveler"),
-    ("IronJaw 2500", "vca-2500", "VCA bus compressor"),
-    ("IronJaw Tape 800", "tape-800", "Tape machine"),
-    ("IronJaw Spacemaker", "spacemaker", "Dynamic EQ"),
+    ("Topology G-Bus", "g-bus", "Bus compressor"),
+    ("Topology P-EQ 1A", "p-eq-1a", "Program EQ"),
+    ("Topology FET-76", "fet-76", "FET limiter"),
+    ("Topology Opto-2A", "opto-2a", "Opto leveler"),
+    ("Topology 2500", "vca-2500", "VCA bus compressor"),
+    ("Topology Tape 800", "tape-800", "Tape machine"),
+    ("Topology Spacemaker", "spacemaker", "Dynamic EQ"),
+    ("Topology Limiter", "limiter", "True-peak limiter"),
+    ("Topology Meter", "meter", "Loudness meter"),
+    ("Topology Align", "align", "Time and polarity"),
+    ("Topology Unmask", "unmask", "Masking analyzer"),
+    ("Topology Mono", "mono", "Mono check"),
 ];
 
 fn main() {
@@ -46,9 +51,9 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/ironjaw.ico");
-        res.set("ProductName", "IronJaw Launcher");
-        res.set("FileDescription", "IronJaw Launcher");
-        res.set("CompanyName", "IronJaw");
+        res.set("ProductName", "Topology Launcher");
+        res.set("FileDescription", "Topology Launcher");
+        res.set("CompanyName", "Topology Audio");
         res.set("LegalCopyright", "GPL-3.0-or-later");
         // asInvoker on purpose: the window runs unelevated and only the install step asks for
         // administrator rights (ShellExecuteW "runas"), see src/elevate.rs

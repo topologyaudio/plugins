@@ -14,12 +14,12 @@ const sig = path.join(ijc, 'test/signals', (process.argv[2] || 'prog_mix') + '.w
 // [bundle, model, cases: [label, plugin params (vstrender syntax), ij-render knobs]]
 // continuous params are given as exact normalised values (text matching in the host lands on rounded values)
 const P = [
-  ["IronJaw G-Bus", "gbus", [["default", {}, []], ["thr-7.5 4:1 3ms 0.3s", { Threshold: 0.25, Ratio: "=4:1", Attack: "=3 ms", Release: "=0.3 s" }, ["thresh=-7.5", "ratio=4", "attack=3", "release=0.3"]]]],
-  ["IronJaw P-EQ 1A", "peq1a", [["default", {}, []], ["lf+5 hf12k+2.5", { "LF Boost": 0.5, "HF Boost": 0.25, "High Freq (Hz)": "=12k" }, ["lfboost=5", "hfboost=2.5", "hf=12"]]]],
-  ["IronJaw FET-76", "fet76", [["default", {}, []], ["8:1 atk4", { Ratio: "=8", Attack: 0.5 }, ["ratio=8", "attack=4"]]]],
-  ["IronJaw Opto-2A", "opto2a", [["default", {}, []], ["pr50 limit", { "Peak Reduction": 0.5, Mode: "=Limit" }, ["pr=50", "limit=1"]]]],
-  ["IronJaw 2500", "api2500", [["default", {}, []], ["thr-5 2:1 loud", { Threshold: 0.5, Ratio: "=2", Thrust: "=Loud" }, ["thresh=-5", "ratio=2", "thrust=2"]]]],
-  ["IronJaw Tape 800", "tape800", [["default", {}, []], ["in+6 900", { Input: 0.5, Tape: "=900" }, ["input=6", "tape=900"]]]],
+  ["Topology G-Bus", "gbus", [["default", {}, []], ["thr-7.5 4:1 3ms 0.3s", { Threshold: 0.25, Ratio: "=4:1", Attack: "=3 ms", Release: "=0.3 s" }, ["thresh=-7.5", "ratio=4", "attack=3", "release=0.3"]]]],
+  ["Topology P-EQ 1A", "peq1a", [["default", {}, []], ["lf+5 hf12k+2.5", { "LF Boost": 0.5, "HF Boost": 0.25, "High Freq (Hz)": "=12k" }, ["lfboost=5", "hfboost=2.5", "hf=12"]]]],
+  ["Topology FET-76", "fet76", [["default", {}, []], ["8:1 atk4", { Ratio: "=8", Attack: 0.5 }, ["ratio=8", "attack=4"]]]],
+  ["Topology Opto-2A", "opto2a", [["default", {}, []], ["pr50 limit", { "Peak Reduction": 0.5, Mode: "=Limit" }, ["pr=50", "limit=1"]]]],
+  ["Topology 2500", "api2500", [["default", {}, []], ["thr-5 2:1 loud", { Threshold: 0.5, Ratio: "=2", Thrust: "=Loud" }, ["thresh=-5", "ratio=2", "thrust=2"]]]],
+  ["Topology Tape 800", "tape800", [["default", {}, []], ["in+6 900", { Input: 0.5, Tape: "=900" }, ["input=6", "tape=900"]]]],
 ];
 
 let worst = 0;

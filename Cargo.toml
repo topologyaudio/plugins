@@ -1,9 +1,10 @@
 [workspace]
 resolver = "2"
 members = ["crates/*", "plugins/*", "xtask"]
+exclude = ["vendor"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
@@ -20,3 +21,10 @@ strip = "symbols"
 inherits = "release"
 debug = true
 strip = "none"
+
+# NIH-plug with the fixes listed in vendor/nih-plug/TOPOLOGY-PATCHES.md (switched-off buses, background worker,
+# CLAP state)
+[patch."https://github.com/robbert-vdh/nih-plug.git"]
+nih_plug = { path = "vendor/nih-plug" }
+nih_plug_egui = { path = "vendor/nih-plug/nih_plug_egui" }
+nih_plug_xtask = { path = "vendor/nih-plug/nih_plug_xtask" }

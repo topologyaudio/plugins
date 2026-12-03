@@ -294,3 +294,16 @@ impl Oversampler4x {
         acc
     }
 }
+
+/// Replaces NaN and infinite samples with silence, in place. Every model calls this on its input: a broken
+/// plugin upstream can hand over such samples, and inside a model they would index tables out of range
+/// (a panic on the audio thread) or stay in the filter states for good. Finite samples are left exactly as
+/// they are, bit for bit.
+#[inline]
+pub fn scrub(l: &mut [f32], r: &mut [f32]) {
+    for s in l.iter_mut().chain(r.iter_mut()) {
+        if !s.is_finite() {
+            *s = 0.0;
+        }
+    }
+}

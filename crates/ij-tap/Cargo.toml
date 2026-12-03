@@ -1,0 +1,25 @@
+[package]
+name = "ij-tap"
+description = "IronJaw Taps: routeless audio keys between IronJaw plugins over one shared-memory segment (a registry of sources plus one timeline-stamped ring per source)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Developer tool: lists the live sources, publishes a test signal, watches a source's level.
+# The cross-process test drives it too.
+[[bin]]
+name = "ij-tap-probe"
+path = "src/bin/ij-tap-probe.rs"
+
+[dependencies]
+getrandom = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }

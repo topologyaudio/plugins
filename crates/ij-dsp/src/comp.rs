@@ -367,6 +367,9 @@ impl CompCore {
         self.e1 = 0.0;
         self.e2 = 0.0;
         self.p2 = 0.0;
+        // the dry path's delay line (Mix below 100%): without this a reset kept the old audio
+        self.dly = [[0.0; K_DLY]; 2];
+        self.dpos = 0;
         self.rip_lp = 0.0;
         self.rip_v = 0.0;
         self.rip_hp.reset();
@@ -408,6 +411,7 @@ impl CompCore {
 
     /// stereo, in place
     pub fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
+        crate::common::scrub(l, r);
         let n = l.len().min(r.len());
         for i in 0..n {
             let dl = l[i] as f64;

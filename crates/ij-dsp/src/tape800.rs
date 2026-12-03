@@ -197,6 +197,13 @@ impl Tape800 {
     pub fn reset(&mut self) {
         for c in self.ch.iter_mut() {
             c.os.reset();
+        }
+        self.reset_filters();
+        self.linked = true;
+    }
+    /// The EQ and filter states only (the oversampler keeps running).
+    fn reset_filters(&mut self) {
+        for c in self.ch.iter_mut() {
             for f in c.pre.iter_mut() {
                 f.reset();
             }
@@ -209,7 +216,6 @@ impl Tape800 {
             c.ap.reset();
             c.hp.reset();
         }
-        self.linked = true;
     }
     pub fn latency(&self) -> usize {
         if self.enabled { Tape800Os::latency() } else { 0 }
@@ -220,6 +226,14 @@ impl Tape800 {
     }
 
     pub fn set_params(&mut self, np: Tape800Params) {
+        // A different machine setup (speed, tape, emphasis) has different record and repro EQs, and the
+        // record EQ's exact inverse sits after the tape curve: states kept from the old setup no longer
+        // match the new filters and the mismatch is amplified without bound (+43 dB from switching the
+        // tape type alone, +77 dBFS in the stress test). Such a change starts the filters from silence.
+        let old = self.p;
+        let rewire = Self::speed_idx(old.ips) != Self::speed_idx(np.ips)
+            || Self::tape_idx(old.tape) != Self::tape_idx(np.tape)
+            || (old.ccir && Self::speed_idx(old.ips) < 2) != (np.ccir && Self::speed_idx(np.ips) < 2);
         self.p = np;
         let p = self.p;
         let sr = self.sr;
@@ -329,12 +343,16 @@ impl Tape800 {
             }
             self.eq_gain = db_to_lin(cs.gain_db);
         }
+        if rewire {
+            self.reset_filters();
+        }
     }
 
     pub fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
         if !self.enabled {
             return;
         }
+        crate::common::scrub(l, r);
         let n = l.len().min(r.len());
         let (l, r) = (&mut l[..n], &mut r[..n]);
         if self.linked {

@@ -9,8 +9,10 @@
 //! Call order used by the C++ tools (and by `ij-render`): write `p` / `v` fields (or `set_knob` /
 //! `set_var`), then `prepare(sr)`, then `set_params(p)` + `reset()`.
 
+pub mod align;
 pub mod analog;
 pub mod api2500;
+pub mod carve;
 pub mod comp;
 pub mod common;
 pub mod fet76;

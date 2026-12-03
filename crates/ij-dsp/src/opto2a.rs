@@ -280,6 +280,7 @@ impl Opto2A {
         if !self.enabled {
             return;
         }
+        crate::common::scrub(lb, rb);
         let n = lb.len().min(rb.len());
         let v = self.v;
         for i in 0..n {
