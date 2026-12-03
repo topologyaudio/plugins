@@ -1,10 +1,14 @@
 //! IronJaw Launcher: installs, updates and removes the IronJaw plugins from one self-contained
-//! exe. The plugin bundles are embedded (see build.rs and payload.rs); there is no network code.
+//! exe. The plugin bundles are embedded (see build.rs and payload.rs), so it works with no
+//! connection. It contacts github.com only when the user checks for updates (release.rs): to read
+//! the release list and, if asked, to download a plugin that is newer than the embedded one.
 //!
 //! - `gui.rs`      the window (eframe/egui, custom painted in the IronJaw look)
-//! - `ops.rs`      install / remove / status on given folders, and installed.json
+//! - `ops.rs`      install / update / remove / status on given folders, and installed.json
+//! - `release.rs`  the release list, downloads and their checks (the only network code)
 //! - `cli.rs`      headless flags for tests and automation
 //! - `elevate.rs`  the UAC step: the window is unelevated, only the install step runs as admin
+//! - `settings.rs` the per-user "check when the launcher opens" switch (off by default)
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cli;
@@ -12,6 +16,8 @@ mod elevate;
 mod gui;
 mod ops;
 mod payload;
+mod release;
+mod settings;
 mod theme;
 
 fn main() {

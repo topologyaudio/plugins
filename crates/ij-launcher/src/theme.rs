@@ -150,8 +150,21 @@ pub fn pill_width(ui: &Ui, label: &str) -> f32 {
     (text(ui, label, medium(13.0), TEXT, 0.0).size().x + 44.0).round()
 }
 
+/// The smaller pill used in the header (28 px high, 12 px text).
+pub const SMALL_PILL_H: f32 = 28.0;
+pub fn small_pill_width(ui: &Ui, label: &str) -> f32 {
+    (text(ui, label, medium(12.0), TEXT, 0.0).size().x + 30.0).round()
+}
+pub fn small_pill(ui: &mut Ui, rect: Rect, label: &str, kind: Pill, enabled: bool) -> bool {
+    pill_sized(ui, rect, label, kind, enabled, 12.0)
+}
+
 /// A fully round button painted flat. Returns true when clicked.
 pub fn pill(ui: &mut Ui, rect: Rect, label: &str, kind: Pill, enabled: bool) -> bool {
+    pill_sized(ui, rect, label, kind, enabled, 13.0)
+}
+
+fn pill_sized(ui: &mut Ui, rect: Rect, label: &str, kind: Pill, enabled: bool, font_size: f32) -> bool {
     let resp = ui.interact(rect, ui.id().with(("pill", label)), if enabled { Sense::click() } else { Sense::hover() });
     let hot = enabled && resp.hovered();
     let (fill, stroke, fg) = match (kind, enabled) {
@@ -167,7 +180,7 @@ pub fn pill(ui: &mut Ui, rect: Rect, label: &str, kind: Pill, enabled: bool) -> 
     let p = ui.painter();
     let radius = CornerRadius::same((rect.height() * 0.5).round() as u8);
     p.rect(rect, radius, fill, stroke, StrokeKind::Inside);
-    put_center(p, rect, text(ui, label, medium(13.0), fg, 0.0));
+    put_center(p, rect, text(ui, label, medium(font_size), fg, 0.0));
     if hot {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }

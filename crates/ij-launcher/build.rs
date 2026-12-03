@@ -25,7 +25,10 @@ const PLUGINS: &[(&str, &str, &str)] = &[
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let version = env::var("CARGO_PKG_VERSION").unwrap();
+    // The plugins carry the workspace version; the launcher has its own (CARGO_PKG_VERSION).
+    let workspace_toml = manifest_dir.join("..").join("..").join("Cargo.toml");
+    println!("cargo:rerun-if-changed={}", workspace_toml.display());
+    let version = workspace_version(&workspace_toml);
     let bundled = env::var_os("IJ_LAUNCHER_BUNDLED_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| manifest_dir.join("..").join("..").join("target").join("bundled"));
@@ -78,6 +81,24 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
   </application>
 </assembly>
 "#;
+
+/// `version = "x.y.z"` from the `[workspace.package]` table of the root Cargo.toml.
+fn workspace_version(root_toml: &Path) -> String {
+    let text = fs::read_to_string(root_toml).expect("the workspace Cargo.toml");
+    let mut in_table = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_table = line == "[workspace.package]";
+        } else if in_table {
+            if let Some((key, value)) = line.split_once('=') {
+                if key.trim() == "version" {
+                    return value.trim().trim_matches('"').to_string();
+                }
+            }
+        }
+    }
+    panic!("no [workspace.package] version in {}", root_toml.display());
+}
 
 /// One file that goes into a bundle: `rel` is its path below the format folder (forward slashes).
 struct SrcFile {

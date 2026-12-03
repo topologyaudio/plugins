@@ -25,8 +25,8 @@ on both.
 - `crates/ij-ui`: the shared IronJaw look (flat matte grey, orange accent) for nih-plug + egui. See
   `design/DESIGN.md`.
 - `crates/ij-render`: offline renderer (`ij-render <model> in.wav out.wav knob=value ...`) used for testing.
-- `crates/ij-launcher`: the IronJaw Launcher (eframe). Carries the plugin bundles and installs them; no network code
-  of its own. Build with `tools/build_launcher.ps1` after bundling the plugins.
+- `crates/ij-launcher`: the IronJaw Launcher (eframe). Works offline from the plugins it carries; contacts
+  github.com only when the user checks for updates. Build with `tools/build_launcher.ps1` after bundling the plugins.
 - `plugins/ij-*`: one plugin crate per device.
 - `tools/`: test and site helpers. `vstcheck.js`, `lab_data.js` and `crates/ij-render/tools/null.js`
   compare against a private set of reference renders and an offline host, which are not part of this repository;

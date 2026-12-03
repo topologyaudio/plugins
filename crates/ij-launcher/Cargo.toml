@@ -1,7 +1,7 @@
 [package]
 name = "ij-launcher"
 description = "IronJaw Launcher: installs, updates and removes the IronJaw plugins from one self-contained exe"
-version.workspace = true
+version = "0.2.1"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -15,12 +15,21 @@ path = "src/main.rs"
 eframe = { version = "0.31.1", default-features = false, features = ["glow"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+
+[features]
+# Test builds only: lets IJ_LAUNCHER_LIST_URL / IJ_LAUNCHER_DOWNLOAD_PREFIX point the update check at a local
+# server. Release packaging (tools/build_launcher.ps1) never enables it.
+devtools = []
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Com",
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_Shell",
