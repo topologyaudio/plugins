@@ -16,7 +16,7 @@ use std::sync::{
 };
 
 const WIDTH: f32 = 760.0;
-const HEIGHT: f32 = 600.0;
+const HEIGHT: f32 = 644.0;
 const HEADER_H: f32 = 42.0;
 const LIST_HEAD_H: f32 = 32.0;
 const ROW_H: f32 = 44.0;

@@ -19,6 +19,7 @@ const PLUGINS: &[(&str, &str, &str)] = &[
     ("IronJaw Opto-2A", "opto-2a", "Opto leveler"),
     ("IronJaw 2500", "vca-2500", "VCA bus compressor"),
     ("IronJaw Tape 800", "tape-800", "Tape machine"),
+    ("IronJaw Spacemaker", "spacemaker", "Dynamic EQ"),
 ];
 
 fn main() {

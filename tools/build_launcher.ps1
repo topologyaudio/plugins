@@ -8,7 +8,7 @@ param([switch]$AllowMissing)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $bundled = Join-Path $root 'target\bundled'
-$names = 'IronJaw G-Bus', 'IronJaw P-EQ 1A', 'IronJaw FET-76', 'IronJaw Opto-2A', 'IronJaw 2500', 'IronJaw Tape 800'
+$names = 'IronJaw G-Bus', 'IronJaw P-EQ 1A', 'IronJaw FET-76', 'IronJaw Opto-2A', 'IronJaw 2500', 'IronJaw Tape 800', 'IronJaw Spacemaker'
 
 $missing = @()
 foreach ($n in $names) {

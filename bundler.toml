@@ -15,3 +15,6 @@ name = "IronJaw 2500"
 
 [ij-tape800]
 name = "IronJaw Tape 800"
+
+[ij-spacemaker]
+name = "IronJaw Spacemaker"

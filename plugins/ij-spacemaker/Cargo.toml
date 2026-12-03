@@ -1,0 +1,21 @@
+[package]
+name = "ij-spacemaker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+nih_plug = { workspace = true }
+ij-ui = { path = "../../crates/ij-ui" }
+
+[features]
+standalone = ["nih_plug/standalone"]
+
+[[bin]]
+name = "ij-spacemaker-standalone"
+path = "src/main.rs"
+required-features = ["standalone"]

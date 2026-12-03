@@ -1534,6 +1534,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ij-spacemaker"
+version = "0.2.0"
+dependencies = [
+ "ij-ui",
+ "nih_plug",
+]
+
+[[package]]
 name = "ij-tape800"
 version = "0.2.0"
 dependencies = [
