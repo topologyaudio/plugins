@@ -28,7 +28,7 @@ on both.
 - `crates/ij-launcher`: the IronJaw Launcher (eframe). Carries the plugin bundles and installs them; no network code
   of its own. Build with `tools/build_launcher.ps1` after bundling the plugins.
 - `plugins/ij-*`: one plugin crate per device.
-- `tools/`: test and site helpers. `vstcheck.js`, `lab_data.js`, `demo_audio.js` and `crates/ij-render/tools/null.js`
+- `tools/`: test and site helpers. `vstcheck.js`, `lab_data.js` and `crates/ij-render/tools/null.js`
   compare against a private set of reference renders and an offline host, which are not part of this repository;
   they are here to show how the published results were produced.
 
