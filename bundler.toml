@@ -1,0 +1,17 @@
+[ij-gbus]
+name = "IronJaw G-Bus"
+
+[ij-peq1a]
+name = "IronJaw P-EQ 1A"
+
+[ij-fet76]
+name = "IronJaw FET-76"
+
+[ij-opto2a]
+name = "IronJaw Opto-2A"
+
+[ij-api2500]
+name = "IronJaw 2500"
+
+[ij-tape800]
+name = "IronJaw Tape 800"

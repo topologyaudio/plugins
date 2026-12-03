@@ -1,0 +1,9 @@
+[package]
+name = "ij-dsp"
+description = "Ironjaw analog-emulation DSP models (G-Bus, P-EQ 1A, FET-76, Opto-2A, 2500, Tape 800), ported from the C++ IronjawClassics headers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]

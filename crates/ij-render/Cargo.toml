@@ -1,0 +1,14 @@
+[package]
+name = "ij-render"
+description = "Offline renderer for the ij-dsp models (same CLI as IronjawClassics tools/ijrender)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "ij-render"
+path = "src/main.rs"
+
+[dependencies]
+ij-dsp = { path = "../ij-dsp" }
