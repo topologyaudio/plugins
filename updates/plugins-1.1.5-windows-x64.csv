@@ -1,0 +1,43 @@
+suite,plugin,version,format,filename,bytes,sha256
+1.1.5,Topology 2500,0.3.7,CLAP,Topology 2500.clap,7020544,300debb86b5a44079f66f90fde432ba2234d4ed73d3165f26741ca86db8fa87a
+1.1.5,Topology 2500,0.3.7,VST3,Topology 2500.vst3,7020544,300debb86b5a44079f66f90fde432ba2234d4ed73d3165f26741ca86db8fa87a
+1.1.5,Topology Align,0.3.7,CLAP,Topology Align.clap,7560192,6705cfdada61c0b440dc0046c0d15d137319eb01d7d7677742f14b9718aadbff
+1.1.5,Topology Align,0.3.7,VST3,Topology Align.vst3,7560192,6705cfdada61c0b440dc0046c0d15d137319eb01d7d7677742f14b9718aadbff
+1.1.5,Topology Clip,0.3.7,CLAP,Topology Clip.clap,7028736,8cb5f78de07ac3cc0839bcbd51c36a7219e0adf6255a6b35df5852d9e009aada
+1.1.5,Topology Clip,0.3.7,VST3,Topology Clip.vst3,7028736,8cb5f78de07ac3cc0839bcbd51c36a7219e0adf6255a6b35df5852d9e009aada
+1.1.5,Topology Cohort,2.0.0-beta.6,CLAP,Topology Cohort.clap,12502016,31ff69869deee4f932d9c9fd4c7b7f33a395a7df6cad3c7763f8d448925a17fc
+1.1.5,Topology Cohort,2.0.0-beta.6,VST3,Topology Cohort.vst3,12502016,31ff69869deee4f932d9c9fd4c7b7f33a395a7df6cad3c7763f8d448925a17fc
+1.1.5,Topology FET-76,0.3.7,CLAP,Topology FET-76.clap,6980608,d10e753a2ee993852c4ee9258851723ba0796994f11778596b133d4c3883441a
+1.1.5,Topology FET-76,0.3.7,VST3,Topology FET-76.vst3,6980608,d10e753a2ee993852c4ee9258851723ba0796994f11778596b133d4c3883441a
+1.1.5,Topology G-Bus,0.3.7,CLAP,Topology G-Bus.clap,6886400,7dc273f8bf79c8a1babdc2209677ffc7c20ed7b8574b6f4b5f927f251a33d9ce
+1.1.5,Topology G-Bus,0.3.7,VST3,Topology G-Bus.vst3,6886400,7dc273f8bf79c8a1babdc2209677ffc7c20ed7b8574b6f4b5f927f251a33d9ce
+1.1.5,Topology KeySlice,1.1.6,CLAP,Topology KeySlice.clap,10400768,5c2355f12ace2f53b01320022b15a08b8fa288f27a470945a227fc9eb34b96ec
+1.1.5,Topology KeySlice,1.1.6,VST3,Topology KeySlice.vst3,10400768,5c2355f12ace2f53b01320022b15a08b8fa288f27a470945a227fc9eb34b96ec
+1.1.5,Topology Limiter,0.3.7,CLAP,Topology Limiter.clap,6888448,1dbbb389ea596595d9f6ceef1a17c97f81082af4dcf96ca2a0f3e83f4cf6408f
+1.1.5,Topology Limiter,0.3.7,VST3,Topology Limiter.vst3,6888448,1dbbb389ea596595d9f6ceef1a17c97f81082af4dcf96ca2a0f3e83f4cf6408f
+1.1.5,Topology Meter,0.3.7,CLAP,Topology Meter.clap,6715392,e469bd62296e17d7b8e9cf373987811ce58de22aec51d825ea5f48757dd57431
+1.1.5,Topology Meter,0.3.7,VST3,Topology Meter.vst3,6715392,e469bd62296e17d7b8e9cf373987811ce58de22aec51d825ea5f48757dd57431
+1.1.5,Topology Modulation,0.3.7,CLAP,Topology Modulation.clap,6909440,0fab70fef10c0bb2be2b7e0e7220fdc4adb767ab156ed70c6cf2e5d1850e960b
+1.1.5,Topology Modulation,0.3.7,VST3,Topology Modulation.vst3,6909440,0fab70fef10c0bb2be2b7e0e7220fdc4adb767ab156ed70c6cf2e5d1850e960b
+1.1.5,Topology Mono,0.3.7,CLAP,Topology Mono.clap,7620096,2d62ecc835e2e377f7ca0a2085d6a88fd5af3b7b69ef72b0ac1879eea478d258
+1.1.5,Topology Mono,0.3.7,VST3,Topology Mono.vst3,7620096,2d62ecc835e2e377f7ca0a2085d6a88fd5af3b7b69ef72b0ac1879eea478d258
+1.1.5,Topology Opto-2A,0.3.7,CLAP,Topology Opto-2A.clap,6915072,5e7f09cf54d0767cda2773439bfdb265c00c888275d5965914606331a5853a24
+1.1.5,Topology Opto-2A,0.3.7,VST3,Topology Opto-2A.vst3,6915072,5e7f09cf54d0767cda2773439bfdb265c00c888275d5965914606331a5853a24
+1.1.5,Topology P-EQ 1A,0.3.7,CLAP,Topology P-EQ 1A.clap,6908416,a06d6448f91aaa87bfa0dbaf1d6b97a479a44892a4c6712ebb835e6099d69271
+1.1.5,Topology P-EQ 1A,0.3.7,VST3,Topology P-EQ 1A.vst3,6908416,a06d6448f91aaa87bfa0dbaf1d6b97a479a44892a4c6712ebb835e6099d69271
+1.1.5,Topology Probe,0.3.7,CLAP,Topology Probe.clap,6786048,082a348358c06a403fc2472d85dc6dd14de5a2f8d4ffe5e80674545840640eac
+1.1.5,Topology Probe,0.3.7,VST3,Topology Probe.vst3,6786048,082a348358c06a403fc2472d85dc6dd14de5a2f8d4ffe5e80674545840640eac
+1.1.5,Topology Pulsar,1.0.8,CLAP,Topology Pulsar.clap,11388928,e96f312817ab99a286f5c988ea55e3d3a482b275b88a9d0c5276c24b644a78de
+1.1.5,Topology Pulsar,1.0.8,VST3,Topology Pulsar.vst3,11388928,e96f312817ab99a286f5c988ea55e3d3a482b275b88a9d0c5276c24b644a78de
+1.1.5,Topology Spacemaker,0.3.7,CLAP,Topology Spacemaker.clap,6874624,bdf10cca6e7bcee1a33f9b7678784ea1ea43827588dde94b68ce0b1f98eee182
+1.1.5,Topology Spacemaker,0.3.7,VST3,Topology Spacemaker.vst3,6874624,bdf10cca6e7bcee1a33f9b7678784ea1ea43827588dde94b68ce0b1f98eee182
+1.1.5,Topology Stack,0.3.7,CLAP,Topology Stack.clap,7819264,23ba4c52cac27445ff8828b18befe017e5157635026b6c0e4bc1d12bd7a94327
+1.1.5,Topology Stack,0.3.7,VST3,Topology Stack.vst3,7819264,23ba4c52cac27445ff8828b18befe017e5157635026b6c0e4bc1d12bd7a94327
+1.1.5,Topology Sub,0.3.7,CLAP,Topology Sub.clap,7032320,7abdf58db374acdac9f8c498104130b99d6f544ef5578f90cd99ea9a61dbc499
+1.1.5,Topology Sub,0.3.7,VST3,Topology Sub.vst3,7032320,7abdf58db374acdac9f8c498104130b99d6f544ef5578f90cd99ea9a61dbc499
+1.1.5,Topology Tamer,0.3.7,CLAP,Topology Tamer.clap,6826496,26d165bda93be4c2d52164aad1015c45a3e4f0ca393a296c8a7b41acada285d7
+1.1.5,Topology Tamer,0.3.7,VST3,Topology Tamer.vst3,6826496,26d165bda93be4c2d52164aad1015c45a3e4f0ca393a296c8a7b41acada285d7
+1.1.5,Topology Tape 800,0.3.7,CLAP,Topology Tape 800.clap,6957056,331db99044f4407460282fcd543fd75c558709cdd74396aeb409ef52d315eeed
+1.1.5,Topology Tape 800,0.3.7,VST3,Topology Tape 800.vst3,6957056,331db99044f4407460282fcd543fd75c558709cdd74396aeb409ef52d315eeed
+1.1.5,Topology Unmask,0.3.7,CLAP,Topology Unmask.clap,7572480,a018ac11b72e8f939052883adf6cb5a600f482b1ee7229e1cb29aaa518803305
+1.1.5,Topology Unmask,0.3.7,VST3,Topology Unmask.vst3,7572480,a018ac11b72e8f939052883adf6cb5a600f482b1ee7229e1cb29aaa518803305

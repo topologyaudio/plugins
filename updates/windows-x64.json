@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "channel": "members",
+  "platform": "windows-x64",
+  "version": "1.1.5",
+  "launcher": "0.4.9",
+  "zipSha256": "6e3f1f1b583babc80c25127ea827603d27084d37d1196b40b133793b5a04572a",
+  "launcherSha256": "6baf1369bb1a36531db34178f98a022393b3a8c4750dda5e01e8adc0eddbeb54"
+}
